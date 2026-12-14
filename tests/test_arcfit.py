@@ -319,6 +319,24 @@ def test_a_move_without_f_keeps_the_feed_already_in_force():
     assert fitted[-2:] == [("G1", {"X": 2.0, "Y": 0.0}), ("G1", {"X": 3.0, "Y": 0.0, "F": 9.0})]
 
 
+@pytest.mark.parametrize("comp", ["G41", "G42", "G40"])
+def test_cutter_comp_lead_in_is_never_merged_with_the_wall(comp):
+    # G41/G42/G40 act over the next straight XY move. If the short lead-in
+    # were merged with the collinear wall after it, comp would ramp on
+    # along the whole wall. The lead-in must pass through as written.
+    commands = [
+        ("G0", {"X": 0.0, "Y": -0.5, "Z": 0.0}),
+        (comp, {"D": 4} if comp != "G40" else {}),
+        ("G1", {"X": 0.0, "Y": -0.25, "F": 5.0}),  # lead-in
+        ("G1", {"X": 0.0, "Y": 1.0, "F": 5.0}),  # wall, collinear
+        ("G1", {"X": 0.0, "Y": 2.25, "F": 5.0}),
+    ]
+    assert fit_arcs(commands, TOL, 5.0) == [
+        commands[0], commands[1], commands[2],
+        ("G1", {"X": 0.0, "Y": 2.25, "F": 5.0}),  # the wall alone may merge
+    ]
+
+
 def test_nothing_fits_before_the_position_is_known():
     commands = [("G1", {"X": float(x), "Y": 0.0, "F": 5.0}) for x in range(1, 5)]
     assert fit_arcs(commands, TOL, 5.0) == commands

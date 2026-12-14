@@ -135,8 +135,9 @@ reason in the commit message and here.
    (`arcfit.DEFAULT_TOLERANCE_IN`, 0.0005 in) and keeps **every point and
    every chord middle** of FreeCAD's path within that tolerance. It only
    touches runs of G1 moves that stay at one Z and one feed; ramps,
-   rapids, existing arcs, feed changes and anything unknown pass through
-   untouched. Fitted arcs: at most half a circle, radius at most
+   rapids, existing arcs, feed changes, the first XY move after
+   G40/G41/G42 (the comp lead-in/lead-out) and anything unknown pass
+   through untouched. Fitted arcs: at most half a circle, radius at most
    `arcfit.MAX_RADIUS_IN` (5 in, so the full-circle travel check in rule 8
    can't refuse a good program). `tests/test_arcfit.py` reads the posted
    G-code back and measures the error.

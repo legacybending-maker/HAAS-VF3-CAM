@@ -99,6 +99,13 @@ MIN_ARC_MOVES = 3
 # path to well under a second, and a 200-move run is already a big win.
 MAX_FIT_MOVES = 200
 
+# Cutter compensation codes. On a Haas, G41/G42 (comp on) and G40 (comp
+# off) take effect over the NEXT straight XY move: the lead-in or the
+# lead-out. That move must stay exactly as FreeCAD wrote it. Merged with
+# the wall after it, comp would ramp on along the whole wall instead of
+# on the short lead-in, and the wall would be cut in the wrong place.
+COMP_CODES = {"G40", "G41", "G42"}
+
 # Two values closer than this are "the same" for Z heights and feeds
 # (FreeCAD's floats can differ in the 12th decimal place).
 SAME = 1e-9
@@ -373,8 +380,9 @@ def fit_arcs(commands, tolerance, max_radius):
 
     WHAT IS NEVER CHANGED
         Rapids, plunges and ramps (any Z change), existing arcs, comments,
-        moves where the feed changes, and anything the fitter does not
-        recognise. A run can only start once X, Y and Z are all known.
+        moves where the feed changes, the first XY move after G40/G41/G42
+        (the cutter-comp lead-in or lead-out), and anything the fitter
+        does not recognise. A run can only start once X, Y and Z are all known.
 
     Worked example: 40 chords of a quarter circle (radius 25.4 mm), CCW.
         >>> quarter = [("G0", {"X": 25.4, "Y": 0.0, "Z": -1.0})] + [
@@ -398,6 +406,7 @@ def fit_arcs(commands, tolerance, max_radius):
     run_feed = None  # the feed in force for the whole run
     run_has_f = False  # did any move in the run carry an F word?
     run_commands = []  # the original commands, used if nothing better fits
+    comp_move_next = False  # True after G40/G41/G42 until the next XY move
 
     def flush():
         # Turn the collected run into fitted commands (or give it back).
@@ -427,7 +436,7 @@ def fit_arcs(commands, tolerance, max_radius):
         known = None not in position.values()
         # The feed this move would cut at: its own F, or the one in force.
         move_feed = params.get("F", feed)
-        flat = known and _flat_cut(name, params, position["Z"])
+        flat = known and _flat_cut(name, params, position["Z"]) and not comp_move_next
         if flat and run and not _same_feed(move_feed, run_feed):
             # The feed changes here. End the run so the new F word lands on
             # exactly the move FreeCAD put it on.
@@ -447,6 +456,10 @@ def fit_arcs(commands, tolerance, max_radius):
         # run knows its start point. Only motion commands move the tool,
         # and only cutting moves (G1/G2/G3) set the feed.
         code = name.strip().upper()
+        if code in COMP_CODES:
+            comp_move_next = True
+        elif "X" in params or "Y" in params:
+            comp_move_next = False  # that was the lead-in/out; it went through as is
         if code in ("G0", "G00", "G1", "G01", "G2", "G02", "G3", "G03"):
             for axis in ("X", "Y", "Z"):
                 if axis in params:
