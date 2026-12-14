@@ -82,6 +82,17 @@ RETRACT_Z_HOME = "G53 G0 Z0."
 # finished part is easy to reach. Confirm on our machine before first use.
 PRESENT_PART = "G53 G0 Y0."
 
+# G187 smoothing levels. P picks how hard the control rounds corners to
+# keep the feed up: P1 rough (fastest, most rounding), P2 medium, P3
+# finish (most accurate). Haas mill G-code reference, G187:
+# https://www.haascnc.com/service/codes-settings.type=gcode.machine=mill.value=G187.html
+SMOOTHING_LEVELS = {"rough": 1, "medium": 2, "finish": 3}
+
+# Largest corner tolerance (E word) we accept, inches. Haas's own examples
+# use about 0.0005 to 0.01 in; anything near 0.1 in is almost certainly
+# a typo (or a millimetre value) and would visibly round every corner.
+MAX_SMOOTHING_TOLERANCE = 0.05
+
 
 class ProgramError(Exception):
     """Raised when calls are made in an order that would be unsafe G-code."""
@@ -124,6 +135,7 @@ class ProgramWriter:
         self.coolant = False  # did the active tool turn coolant on?
         self.offset_pending = False  # G54 still to be written?
         self.setup_pending = False  # G43 (tool length) still to be written?
+        self.smoothing_set = False  # has a G187 P# been written?
 
         # Lowest and highest position reached on each axis, for the
         # travel check in finish(). Example: {"X": (-0.5, 12.0)}.
@@ -228,6 +240,63 @@ class ProgramWriter:
         text = clean_comment(text)
         if text:
             self.lines.append(f"({text})")
+
+    # ------------------------------------------------------------------
+    # Corner smoothing (G187)
+    # ------------------------------------------------------------------
+
+    def smoothing(self, level, tolerance=None):
+        """
+        Write a G187 line: how much the control may round corners.
+
+        WHY THIS HELPS ON THE CLASSIC CONTROL
+            With its short look-ahead, the control slows almost to a stop
+            at every sharp change of direction. G187 lets it round each
+            corner by up to a small tolerance and keep the feed up. Rough
+            passes can round more (faster); finish passes round less
+            (more accurate). Like Mastercam, we set it per operation.
+
+        Inputs:
+            level     -- "rough", "medium" or "finish"; None writes a bare
+                         "G187", which returns to the machine's default
+                         (Setting 191).
+            tolerance -- optional corner tolerance in inches (the E word),
+                         more than 0 and at most 0.05 in.
+        Output:
+            None. Adds one line such as "G187 P3 E.0005". If any level was
+            set, finish() writes a bare "G187" at the end, so the next
+            program does not inherit this one's smoothing.
+
+        Check on the machine before relying on it: G187 is on later
+        classic-control software, and very early classic controls may
+        not have it. William should confirm on our VF-3.
+
+        Worked example:
+            >>> w = ProgramWriter(1, "x")
+            >>> w.smoothing("rough", 0.01)
+            >>> w.smoothing("finish")
+            >>> w.lines[-2:]
+            ['G187 P1 E.01', 'G187 P3']
+        """
+        if level is None:
+            if tolerance is not None:
+                raise ValueError("A corner tolerance needs a smoothing level.")
+            self.lines.append("G187")
+            return
+        if level not in SMOOTHING_LEVELS:
+            raise ValueError(
+                f"Smoothing level must be one of {sorted(SMOOTHING_LEVELS)} or None, got {level!r}."
+            )
+        words = ["G187", f"P{SMOOTHING_LEVELS[level]}"]
+        if tolerance is not None:
+            if not 0 < tolerance <= MAX_SMOOTHING_TOLERANCE:
+                raise ValueError(
+                    f"Smoothing tolerance must be more than 0 and at most "
+                    f"{MAX_SMOOTHING_TOLERANCE} in, got {tolerance}."
+                )
+            words.append("E" + format_number(tolerance))
+        self.lines.append(" ".join(words))
+        self.smoothing_set = True
 
     # ------------------------------------------------------------------
     # Moves. All positions are in inches, work coordinates (G54).
@@ -352,6 +421,8 @@ class ProgramWriter:
         check_travel(self.extents, self.machine)
 
         self._stop_tool()
+        if self.smoothing_set:
+            self.lines.append("G187")  # back to the machine's default smoothing
         self.lines.append(PRESENT_PART)
         self.lines.append("M30")  # end of program, rewind to the top
         self.lines.append("%")  # end-of-tape marker
