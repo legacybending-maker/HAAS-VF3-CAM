@@ -96,25 +96,71 @@ real work.
 4. Write a new test in `tests/test_writer.py` that checks the program
    refuses Z moves spanning more than 25 in.
 
-### Step 4. `tests/`
+### Step 4. `haas_post/toolpath.py`
+
+**Teaches:** dataclasses as a "contract" between two parts of a program,
+`isinstance`, dictionaries with `.get()`, converting units at the
+boundary. **Machining facts:** FreeCAD always stores millimetres and mm per
+second; why a new tool moves XY first and only then comes down in Z; what a
+helix entry is.
+
+Read the three step classes (`ToolChange`, `WorkOffset`, `Operation`), then
+`post_job` at the bottom, then `MoveTranslator`. Run
+`python examples/freecad_job_demo.py` and read its output next to the
+steps in `examples/freecad_job_demo.py`.
+
+**Exercises**
+
+1. In the demo, change the face cut's feed from `20.0` to `25.4`. Predict
+   the F word before you run it (hint: 25.4 mm/s is 1 in/s).
+2. Swap the two lines `("G0", {"Z": CLEAR})` and `("G0", {"X": -7.0, ...})`
+   in `FACE`. Does the output change? Why not? (Read `_rapid`.)
+3. Add `("G81", {"Z": -5.0, "R": 2.0})` to an operation and run the demo.
+   Read the message. Find where it comes from.
+4. Set the helix op's `coolant="None"`. Which two lines disappear?
+
+### Step 5. `freecad_addon/haas_vf3_post.py`
+
+**Teaches:** duck typing, `hasattr`/`getattr`, importing inside a
+function, `argparse`, catching exceptions to report them. **FreeCAD facts:**
+how FreeCAD finds a post processor (a file named `<name>_post.py`), what it
+passes to `export()`, tool controllers, dressups and their `.Base`.
+
+Read `export()` first, then `job_steps()`. Then `install_post.py`, which
+writes a Python file that imports another Python file.
+
+**Exercises**
+
+1. Run `python -m pytest tests/test_haas_vf3_post.py -v` and read
+   `make_job()`. Those stand-in objects are all the post knows of FreeCAD.
+2. If you have FreeCAD 1.1, run `freecadcmd examples/freecad_smoke_test.py`
+   from the repository folder. It builds a real part and job and posts it.
+   Change `HorizFeed` in the script and watch the F words change.
+3. In FreeCAD, open a CAM job, select an operation and in the Python
+   console type `for c in obj.Path.Commands[:5]: print(c.Name, c.Parameters)`
+   (after `obj = Gui.Selection.getSelection()[0]`). Compare with `FACE`
+   in the demo.
+
+### Step 6. `tests/`
 
 **Teaches:** pytest, parametrized tests, checking that errors are raised,
-golden files. Read `test_formatting.py`, then `test_writer.py`.
+golden files, stand-in objects. Read `test_formatting.py`, then
+`test_writer.py`, `test_toolpath.py` and `test_haas_vf3_post.py`.
 
 The `>>>` examples in each docstring are tests too: pytest runs them
 (see `pyproject.toml`), so the documentation cannot drift away from what
 the code really does.
 
-### Step 5. `.github/workflows/tests.yml`
+### Step 7. `.github/workflows/tests.yml`
 
 **Teaches:** continuous integration. GitHub runs the tests on every push
 and pull request, so a broken post can never sneak into `main`.
 
 ## What comes next
 
-* **Post, next step:** a thin FreeCAD wrapper so the FreeCAD CAM workbench
-  can call `haas_post` directly, then canned drilling cycles (G81/G83),
-  cutter compensation (G41/G42) and RS-232 drip-feed notes.
+* **Post, next step:** canned drilling cycles (G81/G83), cutter
+  compensation (G41/G42), arc fitting for long programs and RS-232
+  drip-feed notes.
 * **Check against reality:** compare our output with one of William's
   proven Mastercam programs, line by line.
 * **Phase 2:** the FreeCAD add-on (see `freecad_addon/README.md`).
