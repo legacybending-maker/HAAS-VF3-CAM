@@ -7,7 +7,8 @@ to add to it. Written for William, Jeff and any AI agent helping build it.
 responsibility, or adds or relaxes a rule must update this file in the same
 pull request. If the code and this file disagree, treat it as a bug.
 
-Last structural update: Dec 2026 (FreeCAD post bridge, PR 2).
+Last structural update: Dec 2026 (drilling, tapping, cutter comp, work
+offsets and coolant options in the post, PR 3).
 
 ## 1. What we are building
 
@@ -16,8 +17,8 @@ control**, on top of **FreeCAD 1.1's CAM workbench**. Two parts:
 
 | Part | Folder | Status |
 | --- | --- | --- |
-| Post processor: moves in, classic-Haas G-code out | `haas_post/` | Starter version |
-| FreeCAD bridge: the `haas_vf3` post FreeCAD runs | `freecad_addon/haas_vf3_post.py` | First version (2.5D moves) |
+| Post processor: moves in, classic-Haas G-code out | `haas_post/` | 2.5D: moves, drilling, tapping, comp, offsets |
+| FreeCAD bridge: the `haas_vf3` post FreeCAD runs | `freecad_addon/haas_vf3_post.py` | Moves, Drilling and Tapping ops, fixtures |
 | FreeCAD add-on: William's Mastercam-style features | `freecad_addon/` | Planned (phase 2) |
 
 We extend FreeCAD rather than fork it or start from scratch. FreeCAD supplies
@@ -33,21 +34,32 @@ haas_post/                 Post processor. Plain Python, never imports FreeCAD.
                              ProgramError, TravelLimitError
     formatting.py            Lowest layer. Numbers/comments -> G-code words.
                              Depends on nothing.
-    machine.py               MachineLimits, VF3, check_travel(), TravelLimitError.
+    machine.py               MachineLimits, VF3, check_travel(), TravelLimitError,
+                             coolant_codes() (which coolant options are fitted)
+                             and work_offset_code() (G54-G59, G154 P1-P99).
                              Depends on nothing.
     writer.py                ProgramWriter: tracks modal state, writes blocks,
-                             runs safety checks. Depends on formatting + machine.
+                             runs safety checks. Moves, canned cycles (drill,
+                             tap, cancel_cycle), cutter comp (cutter_comp,
+                             cancel_comp), set_work_offset. Depends on
+                             formatting + machine.
     toolpath.py              Job steps (ToolChange, WorkOffset, Operation) and
                              post_job(): FreeCAD-style commands in mm and mm/s
-                             -> ProgramWriter calls in inches. Depends on writer.
+                             -> ProgramWriter calls in inches. Also reads
+                             FreeCAD 1.1's drilling/tapping cycles and holds
+                             the rapids between holes. Depends on writer.
 examples/square_demo.py    A complete program; also the golden-file source.
 examples/freecad_job_demo.py  A FreeCAD-style job (mm), posted; golden source.
+examples/drill_tap_demo.py  Spot, peck, tap, comp profile on G54 + G55; golden.
 examples/freecad_smoke_test.py  Run with freecadcmd: real FreeCAD job -> post.
                            Manual check after changing freecad_addon/ or FreeCAD.
+examples/freecad_holes_smoke_test.py  Same, for FreeCAD's Drilling and Tapping
+                           ops; prints FreeCAD's raw cycle commands too.
 tests/                     pytest suite. Also runs the >>> examples in
                            haas_post and freecad_addon.
     expected_square_demo.nc      Approved output. A diff here = G-code changed.
     expected_freecad_job_demo.nc Approved output of the FreeCAD-style demo.
+    expected_drill_tap_demo.nc   Approved output of the hole-making demo.
 freecad_addon/             Only folder allowed to import FreeCAD.
     haas_vf3_post.py         The post FreeCAD 1.1 runs: FreeCAD objects ->
                              job steps -> post_job(). Imports FreeCAD only
@@ -71,17 +83,22 @@ FreeCAD CAM job (part, stock, tools, operations)
         |  freecad_addon/haas_vf3_post.export(objectslist, "-", args)
         v
 job_steps(): FreeCAD objects -> plain steps, still in mm and mm/s
-    WorkOffset("G54") / ToolChange(tool, rpm, ...) / Operation(label, commands, coolant)
+    WorkOffset("G55") / ToolChange(tool, rpm, ...) / Operation(label, commands, coolant)
         |
         v
 toolpath.post_job(): mm -> in, mm/s -> IPM, XY before Z after a tool change,
+                     rapids between drilled holes dropped,
                      refuses commands it cannot write safely
         |
         v
 ProgramWriter calls, in machine order:
     tool_change(tool, rpm, description, coolant)
+    set_work_offset(code)                  (when the offset changes)
     comment(operation label)
     rapid(x, y, z) / feed_to(x, y, z, feed) / arc(x, y, i, j, clockwise, feed, z)
+    set_return_plane("G98"|"G99") / drill(x, y, z, r, feed, cycle, peck, dwell)
+        / tap(x, y, z, r, pitch) / cancel_cycle()
+    cutter_comp("G41"|"G42", d) / cancel_comp()
         |  each call: safety checks -> drop unchanged words -> append one line
         v
 finish():  check_travel(extents) -> end-of-program lines -> one string
@@ -90,11 +107,14 @@ finish():  check_travel(extents) -> end-of-program lines -> one string
 O####.nc file  ->  control (USB / RS-232 drip-feed; method still to confirm)
 ```
 
-Units throughout `haas_post`: **inches, inches per minute, RPM, work
-coordinates (G54)** unless a name says otherwise. The one exception is the
+Units throughout `haas_post`: **inches, inches per minute, RPM, seconds
+(dwell), work coordinates (the active offset, G54 unless changed)** unless a
+name says otherwise. The one exception is the
 input to `toolpath.py`, which takes FreeCAD's internal units (**mm and mm per
 second**, whatever FreeCAD shows on screen) and converts them once, there. Arc `i`, `j` are
-incremental from the arc's start point.
+incremental from the arc's start point. One trap: in FreeCAD 1.1's G84
+(tapping) the F word is the thread **pitch in mm**, not a feed; `toolpath._tap`
+reads it that way and the writer computes F = RPM x pitch itself.
 
 ## 4. Invariants: rules every change must keep
 
@@ -109,16 +129,18 @@ reason in the commit message and here.
 2. **4-digit program numbers**, O0001 to O9999.
 3. **Comments can't contain `(` or `)`.** All comment text goes through
    `clean_comment`.
-4. **`G53 G0 Z0.` before every tool change and at program end.** Retract
-   happens before M9/M5.
+4. **`G53 G0 Z0.` before every tool change, every mid-tool work offset
+   change, and at program end.** Retract happens before M9/M5.
 5. **No cutting before tool length comp.** After `T# M6`, only rapids are
    allowed until a Z move has written `G43 H#`.
 6. **Arcs, not short lines,** for curves. Arc radius must close within
    `ARC_RADIUS_TOLERANCE` (0.0005 in).
 7. **Modal output.** A word is written only when its value changes; a move
    that changes nothing writes no line.
-8. **Travel check** in `finish()`: span per axis must fit 40 x 20 x 25 in.
-   Arcs count as their full circle's box (generous on purpose).
+8. **Travel check** in `finish()`: span per axis must fit 40 x 20 x 25 in,
+   checked separately for each work offset (each has its own zero). Arcs
+   count as their full circle's box (generous on purpose); a drilled hole
+   counts from its bottom up to R or the initial point.
 9. **`haas_post` never imports FreeCAD**, so the post can be tested anywhere.
 10. **Output is deterministic.** The same calls always give byte-identical
     text, so the golden file is a reliable review tool.
@@ -130,11 +152,29 @@ reason in the commit message and here.
 13. **Each tool states its own feed.** `tool_change` forgets the F word, so
     a restart at any tool change has a feed. Feeds compare as printed.
 14. **Refuse what we can't post.** Any FreeCAD command not on the list
-    (G0-G3, plus G17/G40/G49/G80/G90/G54 which are already in force) raises
-    `ProgramError` with the reason: canned cycles, G91, G18/G19, G41/G42,
-    M-codes inside operations, work offsets other than G54, mist coolant,
-    reverse spindle, zero RPM or feed, and operations on one tool that
-    disagree about coolant.
+    (G0-G3, G81/G82/G83/G73, G84, G80, G98/G99, G41/G42/G40, G54-G59, and
+    G17/G49/G90 which are already in force) raises `ProgramError` with the
+    reason: G91, G18/G19, G74 left-hand tapping, G85/G86 boring, repeat
+    counts (L), M-codes inside operations, offsets the control lacks
+    (FreeCAD's G59.1+), coolant options not fitted on the machine, reverse
+    spindle, zero RPM or feed, and operations on one tool that disagree
+    about coolant.
+15. **Canned cycles are fenced.** A cycle starts only after G43 is written,
+    from a known Z at or above R (that height is the G98 initial point), with
+    R above the hole bottom. G80 is written before any ordinary move, tool
+    change, offset change or program end, so a later rapid can never become
+    another hole. Later holes with the same settings write only X/Y. Peck
+    cycles need Q > 0, G82 needs P > 0 seconds.
+16. **Cutter comp turns on and off only on a straight XY move** (G0/G1 that
+    changes X or Y), never on an arc. It must be off (and any pending G41/G42
+    used) before a tool change, offset change, canned cycle or program end.
+    D defaults to the tool number. Switching G41 <-> G42 needs a G40 first.
+17. **Tapping F is computed, not copied:** F = tool RPM x pitch, printed to
+    4 decimals (Haas's own G84 examples do the same). The G84's S must match
+    the tool's RPM; a pitch over 0.25 in is refused as a likely feed mix-up.
+18. **Coolant codes come from the machine.** `MachineLimits.coolant` lists the
+    fitted options; `COOLANT_CODES` maps each to its on/off M-codes. The VF-3
+    has Flood only until William confirms more.
 
 Errors are raised, never silently fixed: `ProgramError` for unsafe call
 order, `TravelLimitError` for too-large programs, `ValueError` for bad input.
@@ -177,7 +217,8 @@ LEARNING.md). Every change follows these:
    `format_number`; keep modal state in `ProgramWriter`'s fields.
 6. **If output changes on purpose**, regenerate the golden files
    (`python examples/square_demo.py tests/expected_square_demo.nc` and
-   `python examples/freecad_job_demo.py tests/expected_freecad_job_demo.nc`)
+   `python examples/freecad_job_demo.py tests/expected_freecad_job_demo.nc`
+   and `python examples/drill_tap_demo.py tests/expected_drill_tap_demo.nc`)
    and explain the G-code diff in the PR so William can review it.
 7. **Update docs**: this file (module map, invariants, roadmap) and
    LEARNING.md (where it fits in the reading order, an exercise).
@@ -210,17 +251,24 @@ Rules that keep this open:
 - Mastercam-only settings the post needs later (for example a per-operation
   comment, or optional stop M1 between operations) get a field on a job
   step first, then a UI control that fills it.
+- Cutter comp in "wear" mode (the usual Mastercam choice) is a UI concern:
+  the add-on's operation emits the tool-centre path with a `G41`/`G42`
+  command (and `D`) before the lead-in line and `G40` before the lead-out.
+  FreeCAD's own Profile op never emits G41/G42, so this is the only way in.
 
 ## 8. Roadmap and open questions
 
 Next, in order:
 - Try the `haas_vf3` post inside FreeCAD 1.1 on a real job, and compare its
   output with one of William's proven Mastercam programs.
-- Canned drilling cycles (G81/G83), cutter compensation (G41/G42 with D#),
-  G187 smoothing, metric (G21) if needed, more work offsets (G55+).
+- G187 smoothing, metric (G21) if needed, boring (G85/G86) and left-hand
+  tapping (G74) if William uses them.
 - Phase 2 add-on: machining-line sketches, lead-in/out, feature recognition.
 
 Open questions that may change the design:
 - How programs reach the control (USB, RS-232, floppy) and free memory.
 - Confirm `G53 G0 Y0.` presents the table at the front on our VF-3.
+- On our classic control, confirm: G154 P1-P99 exists (older software had
+  only G110-G129), G82 `P.3` dwells 0.3 seconds, the rigid tapping option is
+  on, and which coolant options are fitted (shower M7, TSC M88, air M83).
 - Share of jobs needing true 3D surfacing (build vs. rent Fusion for 3D).
