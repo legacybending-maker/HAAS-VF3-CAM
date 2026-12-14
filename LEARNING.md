@@ -119,6 +119,43 @@ steps in `examples/freecad_job_demo.py`.
    Read the message. Find where it comes from.
 4. Set the helix op's `coolant="None"`. Which two lines disappear?
 
+### Step 4b. `haas_post/arcfit.py` and `haas_post/program_size.py`
+
+**Teaches:** geometry in code (the circle through three points, distance
+from a point to a segment, `math.atan2`), tolerance-based fitting, greedy
+algorithms, inner functions with `nonlocal`. **Machining facts:** why
+hundreds of tiny G1 moves fill the classic control's memory and starve its
+look-ahead, what G187 smoothing does, and why the post resets it at the
+end.
+
+Read `circle_through`, `line_fits` and `arc_fit` first (small pure
+functions), then `fit_points` (the greedy loop), then `fit_arcs` (commands
+in, commands out). Then `program_size.py`, which is short. Finally see
+where `toolpath.post_job` calls `_fitted`, and `ProgramWriter.smoothing`.
+
+Run `python examples/arcfit_demo.py`. It posts 2,000 short chords of an
+adaptive-style path and prints lines and bytes at several tolerances.
+
+**Exercises**
+
+1. **Change the arc tolerance and see what happens to file size.** Add
+   `0.0001` and `0.00005` to `TOLERANCES` in `examples/arcfit_demo.py`
+   and run it. Why does almost nothing fit below 0.0001 in? (Hint:
+   `CHORD_SAG` in the demo, and "WHY CHECK CHORD MIDDLES TOO" in
+   `arc_fit`.)
+2. In the demo's table, 0.002 in gives a slightly *bigger* file than
+   0.001 in. Run with `--show` and a tolerance of 0.002 (edit `main`).
+   What did the greedy fitter choose differently? A greedy algorithm takes
+   the longest piece it can *now*, which is not always best overall.
+3. Change `MAX_SWEEP` in `arcfit.py` to `2 * math.pi` and run
+   `python -m pytest tests/test_arcfit.py`. Read the failure. Why is a
+   nearly full circle risky once numbers are rounded to 0.0001 in?
+4. Delete the chord-middle check in `arc_fit` and run the tests. Which
+   accuracy test catches it, and on which path?
+5. In a Python prompt, compare `size_report(p)` and
+   `size_report(compact_program(p))` for the output of
+   `examples/square_demo.py`. How many bytes do the spaces cost?
+
 ### Step 5. `freecad_addon/haas_vf3_post.py`
 
 **Teaches:** duck typing, `hasattr`/`getattr`, importing inside a
@@ -144,8 +181,11 @@ writes a Python file that imports another Python file.
 ### Step 6. `tests/`
 
 **Teaches:** pytest, parametrized tests, checking that errors are raised,
-golden files, stand-in objects. Read `test_formatting.py`, then
-`test_writer.py`, `test_toolpath.py` and `test_haas_vf3_post.py`.
+golden files, stand-in objects, measuring accuracy against a known
+shape. Read `test_formatting.py`, then `test_writer.py`,
+`test_toolpath.py`, `test_arcfit.py`, `test_smoothing.py` and
+`test_haas_vf3_post.py`. `test_arcfit.py` reads the post's own G-code
+back in (`read_moves`) so the accuracy check includes rounding.
 
 The `>>>` examples in each docstring are tests too: pytest runs them
 (see `pyproject.toml`), so the documentation cannot drift away from what
@@ -159,8 +199,7 @@ and pull request, so a broken post can never sneak into `main`.
 ## What comes next
 
 * **Post, next step:** canned drilling cycles (G81/G83), cutter
-  compensation (G41/G42), arc fitting for long programs and RS-232
-  drip-feed notes.
+  compensation (G41/G42) and RS-232 drip-feed notes.
 * **Check against reality:** compare our output with one of William's
   proven Mastercam programs, line by line.
 * **Phase 2:** the FreeCAD add-on (see `freecad_addon/README.md`).
