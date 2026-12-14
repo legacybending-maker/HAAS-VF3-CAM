@@ -1,15 +1,15 @@
 # pyproject.toml - project settings read by Python tools.
 #
 # Right now it only configures pytest:
-#   testpaths  - look for tests in tests/ only.
+#   testpaths  - where pytest looks: tests/, plus the two packages (for doctests).
 #   pythonpath - add the top folder to Python's search path, so tests can
 #                `import haas_post` and `import examples...` without installing.
-#   --doctest-modules plus the haas_post path - also run every ">>>" worked
-#                example in the haas_post docstrings, so the examples in the
+#   --doctest-modules plus the haas_post and freecad_addon paths - also run
+#                every ">>>" worked example in their docstrings, so the examples in the
 #                documentation can never silently go out of date.
 # Docs: https://docs.pytest.org/en/stable/reference/customize.html
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "haas_post"]
+testpaths = ["tests", "haas_post", "freecad_addon"]
 pythonpath = ["."]
 addopts = "--doctest-modules"

@@ -120,3 +120,28 @@ def test_second_tool_change_stops_the_first_tool_safely():
     # retract first, then coolant off, then spindle off, then the change
     assert lines[t2 - 4:t2 + 1] == ["G53 G0 Z0.", "M9", "M5", "(T2)", "T2 M6"]
     assert "G43 H2 Z.1" in lines  # tool 2 had coolant off, so no M8
+
+
+def test_each_tool_must_state_its_own_feed():
+    # A restart at T2 must not depend on a feed set while T1 was cutting.
+    w = ProgramWriter(9, "feed per tool")
+    w.tool_change(1, rpm=5000)
+    w.rapid(x=0, y=0)
+    w.rapid(z=0.1)
+    w.feed_to(z=-0.1, feed=10)
+    w.tool_change(2, rpm=8000)
+    w.rapid(x=0, y=0)
+    w.rapid(z=0.1)
+    with pytest.raises(ProgramError, match="needs a feed rate"):
+        w.feed_to(z=-0.1)
+
+
+def test_helix_counts_its_z_travel():
+    w = ProgramWriter(10, "helix")
+    w.tool_change(1, rpm=5000)
+    w.rapid(x=0, y=0)
+    w.rapid(z=0.1)
+    w.feed_to(z=0, feed=10)
+    w.arc(x=0, y=0, i=0.5, j=0, z=-0.25, feed=20)
+    assert w.lines[-1] == "G2 X0. Y0. Z-.25 I.5 J0. F20."
+    assert w.extents["Z"] == (-0.25, 0.1)

@@ -7,7 +7,7 @@ to add to it. Written for William, Jeff and any AI agent helping build it.
 responsibility, or adds or relaxes a rule must update this file in the same
 pull request. If the code and this file disagree, treat it as a bug.
 
-Last structural update: Dec 2026 (foundation, PR 1).
+Last structural update: Dec 2026 (FreeCAD post bridge, PR 2).
 
 ## 1. What we are building
 
@@ -17,6 +17,7 @@ control**, on top of **FreeCAD 1.1's CAM workbench**. Two parts:
 | Part | Folder | Status |
 | --- | --- | --- |
 | Post processor: moves in, classic-Haas G-code out | `haas_post/` | Starter version |
+| FreeCAD bridge: the `haas_vf3` post FreeCAD runs | `freecad_addon/haas_vf3_post.py` | First version (2.5D moves) |
 | FreeCAD add-on: William's Mastercam-style features | `freecad_addon/` | Planned (phase 2) |
 
 We extend FreeCAD rather than fork it or start from scratch. FreeCAD supplies
@@ -36,29 +37,51 @@ haas_post/                 Post processor. Plain Python, never imports FreeCAD.
                              Depends on nothing.
     writer.py                ProgramWriter: tracks modal state, writes blocks,
                              runs safety checks. Depends on formatting + machine.
+    toolpath.py              Job steps (ToolChange, WorkOffset, Operation) and
+                             post_job(): FreeCAD-style commands in mm and mm/s
+                             -> ProgramWriter calls in inches. Depends on writer.
 examples/square_demo.py    A complete program; also the golden-file source.
-tests/                     pytest suite. Also runs the >>> examples in haas_post.
-    expected_square_demo.nc  Approved output. A diff here = G-code changed.
-freecad_addon/             Phase 2. Only folder allowed to import FreeCAD.
+examples/freecad_job_demo.py  A FreeCAD-style job (mm), posted; golden source.
+examples/freecad_smoke_test.py  Run with freecadcmd: real FreeCAD job -> post.
+                           Manual check after changing freecad_addon/ or FreeCAD.
+tests/                     pytest suite. Also runs the >>> examples in
+                           haas_post and freecad_addon.
+    expected_square_demo.nc      Approved output. A diff here = G-code changed.
+    expected_freecad_job_demo.nc Approved output of the FreeCAD-style demo.
+freecad_addon/             Only folder allowed to import FreeCAD.
+    haas_vf3_post.py         The post FreeCAD 1.1 runs: FreeCAD objects ->
+                             job steps -> post_job(). Imports FreeCAD only
+                             inside _report_error(), so it tests without it.
+    install_post.py          Writes a loader into FreeCAD's macro folder.
 .github/workflows/         CI: runs pytest on every push and pull request.
 LEARNING.md                Reading order and exercises (teaching guide).
 ARCHITECTURE.md            This file.
 CLAUDE.md, AGENTS.md       Short entry points for AI agents; point here.
 ```
 
-Dependencies only point **down**: `freecad_addon -> haas_post.writer ->
-haas_post.formatting / haas_post.machine`. Nothing in `haas_post` may import
+Dependencies only point **down**: `freecad_addon -> haas_post.toolpath ->
+haas_post.writer -> haas_post.formatting / haas_post.machine`. Nothing in `haas_post` may import
 from `freecad_addon` or from FreeCAD.
 
 ## 3. Data flow
 
 ```
 FreeCAD CAM job (part, stock, tools, operations)
-        |  phase 2: freecad_addon reads the job's toolpath commands
+        |  "Post Process" with the haas_vf3 post selected. FreeCAD calls
+        |  freecad_addon/haas_vf3_post.export(objectslist, "-", args)
+        v
+job_steps(): FreeCAD objects -> plain steps, still in mm and mm/s
+    WorkOffset("G54") / ToolChange(tool, rpm, ...) / Operation(label, commands, coolant)
+        |
+        v
+toolpath.post_job(): mm -> in, mm/s -> IPM, XY before Z after a tool change,
+                     refuses commands it cannot write safely
+        |
         v
 ProgramWriter calls, in machine order:
     tool_change(tool, rpm, description, coolant)
-    rapid(x, y, z) / feed_to(x, y, z, feed) / arc(x, y, i, j, clockwise, feed)
+    comment(operation label)
+    rapid(x, y, z) / feed_to(x, y, z, feed) / arc(x, y, i, j, clockwise, feed, z)
         |  each call: safety checks -> drop unchanged words -> append one line
         v
 finish():  check_travel(extents) -> end-of-program lines -> one string
@@ -68,7 +91,9 @@ O####.nc file  ->  control (USB / RS-232 drip-feed; method still to confirm)
 ```
 
 Units throughout `haas_post`: **inches, inches per minute, RPM, work
-coordinates (G54)** unless a name says otherwise. Arc `i`, `j` are
+coordinates (G54)** unless a name says otherwise. The one exception is the
+input to `toolpath.py`, which takes FreeCAD's internal units (**mm and mm per
+second**, whatever FreeCAD shows on screen) and converts them once, there. Arc `i`, `j` are
 incremental from the arc's start point.
 
 ## 4. Invariants: rules every change must keep
@@ -97,10 +122,25 @@ reason in the commit message and here.
 9. **`haas_post` never imports FreeCAD**, so the post can be tested anywhere.
 10. **Output is deterministic.** The same calls always give byte-identical
     text, so the golden file is a reliable review tool.
+11. **Units convert once, at the boundary.** FreeCAD's mm and mm/s become
+    inches and IPM in `toolpath.py` only. Nothing else converts units.
+12. **XY before Z after every tool change.** The new tool rapids XY at
+    machine Z home, then comes down with `G43 H#` on that Z move. Z-only
+    rapids that FreeCAD puts first are held until XY is known.
+13. **Each tool states its own feed.** `tool_change` forgets the F word, so
+    a restart at any tool change has a feed. Feeds compare as printed.
+14. **Refuse what we can't post.** Any FreeCAD command not on the list
+    (G0-G3, plus G17/G40/G49/G80/G90/G54 which are already in force) raises
+    `ProgramError` with the reason: canned cycles, G91, G18/G19, G41/G42,
+    M-codes inside operations, work offsets other than G54, mist coolant,
+    reverse spindle, zero RPM or feed, and operations on one tool that
+    disagree about coolant.
 
 Errors are raised, never silently fixed: `ProgramError` for unsafe call
 order, `TravelLimitError` for too-large programs, `ValueError` for bad input.
-The post refuses to write a program it doubts.
+The post refuses to write a program it doubts. Inside FreeCAD,
+`haas_vf3_post.export` catches those three, shows the reason in a dialog and
+the Report view, and returns `None` so FreeCAD writes no file.
 
 ## 5. Conventions
 
@@ -126,30 +166,58 @@ LEARNING.md). Every change follows these:
 1. **Read** this file, then the files you'll touch, top to bottom.
 2. **Find the layer.** Number or text formatting -> `formatting.py`.
    Machine facts -> `machine.py`. A new G-code block or move type ->
-   a method on `ProgramWriter` in `writer.py`. Anything that reads FreeCAD
-   objects -> `freecad_addon/`.
+   a method on `ProgramWriter` in `writer.py`. A new FreeCAD command or job
+   setting the post should accept -> `toolpath.py` (and remove it from the
+   refusals). Anything that reads FreeCAD objects -> `freecad_addon/`.
 3. **Check against real code first.** For new G-code, find how William's
    proven programs or the Haas manual do it; cite it in a comment.
 4. **Write the test first** in `tests/`: the exact lines you expect, plus a
    test that the unsafe version is refused.
 5. **Implement** with the conventions above. Route every number through
    `format_number`; keep modal state in `ProgramWriter`'s fields.
-6. **If output changes on purpose**, regenerate the golden file
-   (`python examples/square_demo.py tests/expected_square_demo.nc`) and
-   explain the G-code diff in the PR so William can review it.
+6. **If output changes on purpose**, regenerate the golden files
+   (`python examples/square_demo.py tests/expected_square_demo.nc` and
+   `python examples/freecad_job_demo.py tests/expected_freecad_job_demo.nc`)
+   and explain the G-code diff in the PR so William can review it.
 7. **Update docs**: this file (module map, invariants, roadmap) and
    LEARNING.md (where it fits in the reading order, an exercise).
 8. **Open a PR** with a G-code sample and what William should check.
 
-## 7. Roadmap and open questions
+## 7. Where the Mastercam-style front end fits
+
+William wants the add-on to look and work like Mastercam: an operations
+manager tree, toolpath dialogs with the parameter pages he knows, his own
+defaults. That is a **UI layer on top of FreeCAD's CAM objects**, and the
+post must not care which UI made a toolpath. The layers are:
+
+```
+Mastercam-style UI (future, freecad_addon/)   dialogs, operations tree, templates
+        |  creates and edits ordinary FreeCAD CAM operations and tool controllers
+        v
+FreeCAD 1.1 CAM job                            geometry, toolpaths, simulation
+        |  haas_vf3_post.job_steps()
+        v
+haas_post job steps -> post_job() -> ProgramWriter -> G-code
+```
+
+Rules that keep this open:
+- The UI writes **standard FreeCAD operations** (or our own operation
+  classes that still produce a normal `Path` of G0-G3 commands), so the
+  FreeCAD simulator, other posts and this post all keep working.
+- The UI never writes G-code and never calls `ProgramWriter` directly. The
+  only way into the post is the job steps in `toolpath.py`, so any front end
+  gets the same safety checks.
+- Mastercam-only settings the post needs later (for example a per-operation
+  comment, or optional stop M1 between operations) get a field on a job
+  step first, then a UI control that fills it.
+
+## 8. Roadmap and open questions
 
 Next, in order:
-- FreeCAD post wrapper in `freecad_addon/`: the file FreeCAD 1.1's CAM
-  workbench loads as a post, translating its path commands to
-  `ProgramWriter` calls.
+- Try the `haas_vf3` post inside FreeCAD 1.1 on a real job, and compare its
+  output with one of William's proven Mastercam programs.
 - Canned drilling cycles (G81/G83), cutter compensation (G41/G42 with D#),
-  G187 smoothing, metric (G21) if needed.
-- Compare output with one of William's proven Mastercam programs.
+  G187 smoothing, metric (G21) if needed, more work offsets (G55+).
 - Phase 2 add-on: machining-line sketches, lead-in/out, feature recognition.
 
 Open questions that may change the design:

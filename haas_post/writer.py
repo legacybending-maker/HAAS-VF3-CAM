@@ -180,6 +180,11 @@ class ProgramWriter:
         # first move to restate G0 so it reads clearly to the operator.
         self.position = {"X": None, "Y": None, "Z": None}
         self.motion = None
+        # Forget the feed too, so each tool's first cut states its F word.
+        # Operators often restart a program at a tool change; if F were
+        # only set by an earlier tool, the restarted section would have
+        # no feed (or a leftover one). Mastercam's Haas posts do the same.
+        self.feed = None
 
     def _stop_tool(self):
         """Retract to machine Z home, then coolant and spindle off.
@@ -193,6 +198,36 @@ class ProgramWriter:
             self.lines.append("M9")
         self.lines.append("M5")
         self.motion = None
+
+    # ------------------------------------------------------------------
+    # Comments
+    # ------------------------------------------------------------------
+
+    def comment(self, text):
+        """
+        Add a comment line, e.g. the name of the operation about to run.
+
+        WHY ONLY ONE COMMENT PER OPERATION
+            The operator reads comments on the control screen to know
+            where the program is ("(PROFILE OUTSIDE)"). But every character
+            costs memory on the classic control, so the FreeCAD bridge
+            writes one per operation, not FreeCAD's many internal notes.
+
+        Inputs:
+            text -- any text; brackets replace ( and ), and it is upper-cased.
+        Output:
+            None. Adds one line such as "(PROFILE OUTSIDE)". Empty text
+            adds nothing.
+
+        Worked example:
+            >>> w = ProgramWriter(1, "x")
+            >>> w.comment("Profile (outside)")
+            >>> w.lines[-1]
+            '(PROFILE [OUTSIDE])'
+        """
+        text = clean_comment(text)
+        if text:
+            self.lines.append(f"({text})")
 
     # ------------------------------------------------------------------
     # Moves. All positions are in inches, work coordinates (G54).
@@ -230,7 +265,7 @@ class ProgramWriter:
         """
         self._move("G1", {"X": x, "Y": y, "Z": z}, feed=feed)
 
-    def arc(self, x, y, i, j, clockwise=True, feed=None):
+    def arc(self, x, y, i, j, clockwise=True, feed=None, z=None):
         """
         Arc in the XY plane (G2 clockwise, G3 counter-clockwise).
 
@@ -246,6 +281,11 @@ class ProgramWriter:
                          Haas reads I and J as incremental by default.
             clockwise -- True for G2, False for G3 (looking down on XY).
             feed      -- inches per minute; optional once a feed is set.
+            z         -- optional end height, inches. When it differs from
+                         the start height the tool spirals down (or up)
+                         while it circles: a HELIX. FreeCAD uses helixes to
+                         ramp into pockets instead of plunging straight
+                         down, which is much kinder to an endmill.
 
         Worked example: from (1, 0), a counter-clockwise quarter circle
         about (0, 0) ends at (0, 1). The centre is 1 in to the left of the
@@ -257,6 +297,12 @@ class ProgramWriter:
             >>> w.arc(x=0, y=1, i=-1, j=0, clockwise=False, feed=20)
             >>> w.lines[-1]
             'G3 X0. Y1. I-1. J0. F20.'
+
+        The same arc, dropping 0.05 in as it turns (a helix). The Z word
+        sits between Y and I, the order the Haas manual shows:
+            >>> w.arc(x=-1, y=0, i=0, j=-1, clockwise=False, z=-0.05)
+            >>> w.lines[-1]
+            'X-1. Y0. Z-.05 I0. J-1.'
         """
         start_x, start_y = self.position["X"], self.position["Y"]
         if start_x is None or start_y is None:
@@ -274,7 +320,7 @@ class ProgramWriter:
         code = "G2" if clockwise else "G3"
         # An arc always prints X and Y, even if unchanged: with both left
         # out, G2/G3 would mean a full circle, which is easy to misread.
-        self._move(code, {"X": x, "Y": y, "Z": None}, feed=feed,
+        self._move(code, {"X": x, "Y": y, "Z": z}, feed=feed,
                    centre=(i, j), always_xy=True)
 
         # The arc can bulge past both end points. The full circle's box is
@@ -331,6 +377,11 @@ class ProgramWriter:
             raise ProgramError("The first moves after a tool change must be rapids.")
         if code != "G0" and feed is None and self.feed is None:
             raise ProgramError(f"{code} needs a feed rate the first time it is used.")
+        if code != "G0" and feed is not None and feed <= 0:
+            # A zero feed usually means a FreeCAD tool controller whose
+            # feed was never filled in. The control would alarm or sit
+            # still; better to say so at the desk.
+            raise ValueError(f"Feed rate must be more than 0 IPM, got {feed}.")
 
         words = []
         if code != self.motion:
@@ -365,7 +416,12 @@ class ProgramWriter:
         if not any(w[0] in "XYZ" for w in words):
             return
 
-        if code != "G0" and feed is not None and feed != self.feed:
+        # Like positions, feeds are compared as PRINTED. The FreeCAD bridge
+        # converts mm/s to IPM, and 12.7 mm/s comes out as 29.999999...
+        # IPM: the same "F30." on paper, so it must not be written twice.
+        if code != "G0" and feed is not None and (
+                self.feed is None or
+                format_number(feed, FEED_DECIMALS) != format_number(self.feed, FEED_DECIMALS)):
             words.append("F" + format_number(feed, FEED_DECIMALS))
             self.feed = feed
 
