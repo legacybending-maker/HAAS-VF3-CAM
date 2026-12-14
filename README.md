@@ -11,7 +11,8 @@ FreeCAD 1.1's CAM workbench:
   William uses daily.
 
 The code is heavily annotated and written to be read. **Start with
-[LEARNING.md](LEARNING.md).**
+[LEARNING.md](LEARNING.md).** To add to the program (people or AI agents),
+read [ARCHITECTURE.md](ARCHITECTURE.md) first.
 
 ## Folder layout
 
@@ -25,6 +26,8 @@ examples/
 tests/                automated checks (python -m pytest)
 freecad_addon/        the FreeCAD CAM add-on (phase 2)
 LEARNING.md           reading order and exercises
+ARCHITECTURE.md       design, safety rules, how to add a feature
+CLAUDE.md, AGENTS.md  entry points for AI agents
 ```
 
 ## Quick start
