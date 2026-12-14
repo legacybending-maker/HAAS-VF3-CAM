@@ -7,12 +7,12 @@ WHAT THIS PACKAGE DOES
     it can be tested on any computer.
 
 WHERE IT FITS
-    This is the "post" half of the project. The FreeCAD add-on (in
-    freecad_addon/) will feed it toolpaths from a CAM job.
+    This is the "post" half of the project. freecad_addon/haas_vf3_post.py
+    reads a FreeCAD CAM job and hands it to post_job() as plain steps.
 
 READ BEFORE THIS
     README.md, then LEARNING.md. Inside the package, read the files in
-    this order: formatting.py, machine.py, writer.py.
+    this order: formatting.py, machine.py, writer.py, toolpath.py.
 
 NEW CONCEPT: a package
     A folder with an __init__.py file is a Python package. That lets other
@@ -23,3 +23,4 @@ NEW CONCEPT: a package
 
 from .machine import VF3, MachineLimits, TravelLimitError
 from .writer import ProgramError, ProgramWriter
+from .toolpath import Operation, ToolChange, WorkOffset, post_job

@@ -4,7 +4,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-# Programs you write while experimenting. The approved test program,
-# tests/expected_square_demo.nc, is listed again below so it IS tracked.
+# Programs you write while experimenting. The approved test programs
+# (tests/expected_*.nc) are listed again below so they ARE tracked.
 *.nc
-!tests/expected_square_demo.nc
+!tests/expected_*.nc
