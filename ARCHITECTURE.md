@@ -8,7 +8,7 @@ responsibility, or adds or relaxes a rule must update this file in the same
 pull request. If the code and this file disagree, treat it as a bug.
 
 Last structural update: Dec 2026 (drilling, tapping, cutter comp, work
-offsets and coolant options in the post, PR 3).
+offsets and coolant options in the post, PR 4).
 
 ## 1. What we are building
 
