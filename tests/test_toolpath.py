@@ -102,7 +102,9 @@ def test_freecad_comments_are_dropped_and_operation_label_kept():
     assert not any("COMPENSATED" in line for line in lines)
 
 
-@pytest.mark.parametrize("name", ["G81", "G83", "G91", "G18", "G41", "G55", "M8"])
+# G81/G83 here have no Z or R, and G41 carries an X: each is refused for
+# that reason. Fully formed cycles and comp are tested in test_cycles_and_comp.py.
+@pytest.mark.parametrize("name", ["G81", "G83", "G91", "G18", "G41", "G74", "G85", "G59.1", "M8"])
 def test_commands_the_post_cannot_write_safely_are_refused(name):
     with pytest.raises(ProgramError):
         one_op((name, {"X": 1.0}))
@@ -128,9 +130,10 @@ def test_zero_feed_is_refused():
         one_op(("G1", {"Z": 0.0, "F": 0.0}))
 
 
-def test_work_offsets_other_than_g54_are_refused():
-    with pytest.raises(ProgramError, match="G55"):
-        post_job([WorkOffset("G55"), ToolChange(1, 5000), Operation("x")], 1, "t")
+def test_work_offsets_the_haas_does_not_have_are_refused():
+    # G59.1 is a LinuxCNC offset FreeCAD offers; a classic Haas has none.
+    with pytest.raises(ProgramError, match="G59.1"):
+        post_job([WorkOffset("G59.1"), ToolChange(1, 5000), Operation("x")], 1, "t")
 
 
 def test_operations_on_one_tool_must_agree_on_coolant():

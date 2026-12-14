@@ -10,9 +10,13 @@ WHAT THIS FILE DOES
         ("G2", {"X": 9.5, "Y": 25.4, "I": 15.9, "J": 0.0, "F": 12.7})
 
     post_job() takes a whole job as a list of plain "steps" (tool changes,
-    the work offset, and operations full of those commands), converts the
+    work offsets, and operations full of those commands), converts the
     units to inches and inches per minute, and drives ProgramWriter. The
     writer then applies every classic-Haas safety rule as usual.
+
+    Besides plain moves it understands what FreeCAD 1.1's Drilling and
+    Tapping operations produce (G98/G99, G81/G82/G83/G73, G84, G80) and
+    cutter comp commands (G41/G42 with D, G40).
 
 WHERE IT FITS
     FreeCAD CAM job
@@ -38,11 +42,15 @@ NEW CONCEPTS IN THIS FILE
     * Tuples in a dataclass: `commands` is a tuple, not a list, because a
       frozen (read-only) dataclass should hold read-only data too.
       https://docs.python.org/3/library/dataclasses.html#frozen-instances
+    * Holding commands back to look at the next one: FreeCAD puts a rapid
+      between drilled holes; the post holds it until it sees the next
+      hole, then drops it if the canned cycle does that move anyway.
 """
 
 from dataclasses import dataclass
 
-from .machine import VF3
+from .formatting import format_number
+from .machine import VF3, coolant_codes, work_offset_code
 from .writer import ProgramError, ProgramWriter
 
 # FreeCAD stores every length in millimetres, whatever units you see on
@@ -55,25 +63,24 @@ SECONDS_PER_MINUTE = 60
 
 # Commands that only restate what the post has already set up, so they
 # are safe to skip. SAFE_START (writer.py) already puts the control in G17
-# (XY plane), G40 (no cutter comp), G49 (no tool length yet), G80 (no
-# canned cycle) and G90 (absolute); the writer adds G54 on the first move.
-ALREADY_SET = {"G17", "G40", "G49", "G80", "G90", "G54"}
+# (XY plane), G49 (no tool length yet) and G90 (absolute). G40 and G80
+# are NOT here any more: they now switch off cutter comp and canned cycles.
+ALREADY_SET = {"G17", "G49", "G90"}
 
 # Commands we refuse on purpose, with the reason the operator should see.
-# Refusing is safer than guessing: a skipped G41 or G91 would move the
-# tool somewhere other than where FreeCAD showed it.
+# Refusing is safer than guessing: a skipped G91 would move the tool
+# somewhere other than where FreeCAD showed it.
 NOT_SUPPORTED_YET = {
     "G18": "arcs in the XZ plane (G18) are not supported; only XY (G17) arcs",
     "G19": "arcs in the YZ plane (G19) are not supported; only XY (G17) arcs",
     "G91": "incremental moves (G91) are not supported; the post works in G90",
-    "G41": "cutter compensation (G41) is not in the post yet",
-    "G42": "cutter compensation (G42) is not in the post yet",
-    "G73": "drilling cycles are not in the post yet; use a helix or profile op",
-    "G81": "drilling cycles are not in the post yet; use a helix or profile op",
-    "G82": "drilling cycles are not in the post yet; use a helix or profile op",
-    "G83": "drilling cycles are not in the post yet; use a helix or profile op",
-    "G84": "tapping cycles are not in the post yet",
+    "G74": "left-hand tapping (G74) is not supported; the post runs the spindle forward only",
+    "G85": "boring cycles (G85, FreeCAD's 'feed retract') are not in the post yet",
+    "G86": "boring cycles are not in the post yet",
 }
+
+# The drilling cycle codes FreeCAD 1.1 writes, all posted as they are.
+DRILLING = ("G81", "G82", "G83", "G73")
 
 # "G00" and "G0" mean the same thing; FreeCAD can produce either spelling.
 ALIASES = {"G00": "G0", "G01": "G1", "G02": "G2", "G03": "G3"}
@@ -110,10 +117,12 @@ class ToolChange:
 @dataclass(frozen=True)
 class WorkOffset:
     """
-    Select a work offset (FreeCAD calls these "fixtures"), e.g. "G54".
+    Select a work offset (FreeCAD calls these "fixtures"), e.g. "G55".
 
-    The writer always works in G54 for now, so any other offset is refused
-    rather than silently cut in the wrong place.
+    Any of G54-G59 or G154 P1-P99; anything else (FreeCAD's G59.1 and up)
+    is refused rather than silently cut in the wrong place. The offset
+    applies from the next operation on. Changing offset mid-tool retracts
+    to machine Z home first (see ProgramWriter.set_work_offset).
 
     Worked example:
         >>> WorkOffset("G54").code
@@ -133,7 +142,9 @@ class Operation:
         commands -- tuple of (name, params) pairs in FreeCAD units:
                     lengths in mm, feeds in mm/s. Example:
                     (("G0", {"Z": 15.0}), ("G1", {"Z": -1.0, "F": 5.0}))
-        coolant  -- FreeCAD's CoolantMode: "None", "Flood" or "Mist".
+        coolant  -- FreeCAD's CoolantMode: "None", "Flood" or "Mist"
+                    (Haas M7, shower coolant), or "Through" / "Air" from
+                    our own front end. Must be fitted on the machine.
 
     Worked example:
         >>> op = Operation("Face", (("G0", {"Z": 15.0}),), coolant="Flood")
@@ -203,11 +214,22 @@ class MoveTranslator:
         >>> moves.command("G0", {"X": 25.4, "Y": 12.7})
         >>> w.lines[-2:]
         ['G0 G54 X1. Y.5', 'G43 H1 Z1.']
+
+    RAPIDS BETWEEN DRILLED HOLES
+        FreeCAD's Drilling operation writes "G0 X.. Y.." before every hole,
+        even while the canned cycle is on. On the control that rapid would
+        end the cycle, so each hole would need its whole cycle line again.
+        But the cycle line itself already moves to the hole at the safe
+        height. So while a cycle is on, rapids are held; if the next hole
+        is exactly where they lead, they are dropped and the hole costs one
+        short "X.. Y.." line. If anything else comes next, the held rapids
+        are written after all (with G80 first), so nothing is ever lost.
     """
 
     def __init__(self, writer):
         self.writer = writer
         self.held_z = []  # Z-only rapids waiting for a known XY, inches
+        self.held_rapids = []  # G0 params (mm) held while a cycle is on
 
     def command(self, name, params):
         """
@@ -235,8 +257,31 @@ class MoveTranslator:
             return  # FreeCAD comment or empty command
         if name in ALREADY_SET:
             return
+        if self.writer.cycle is not None:
+            if name == "G0":
+                self.held_rapids.append(params)  # see the class docstring
+                return
+            if name not in DRILLING and name != "G84":
+                self.flush()
+
         if name == "G0":
             self._rapid(params)
+        elif name in DRILLING:
+            self._drill(name, params)
+        elif name == "G84":
+            self._tap(params)
+        elif name == "G80":
+            self.writer.cancel_cycle()
+        elif name in ("G98", "G99"):
+            self.writer.set_return_plane(name)
+        elif name in ("G41", "G42"):
+            self._comp(name, params)
+        elif name == "G40":
+            self.writer.cancel_comp()
+        elif name in ("G54", "G55", "G56", "G57", "G58", "G59"):
+            # A work offset inside a toolpath (FreeCAD's fixtures come as
+            # WorkOffset steps instead). Same rules either way.
+            self.writer.set_work_offset(name)
         elif name == "G1":
             x, y, z = self._xyz(params)
             self.writer.feed_to(x=x, y=y, z=z, feed=self._feed(params))
@@ -254,6 +299,97 @@ class MoveTranslator:
             )
         else:
             raise ProgramError(f"FreeCAD command {name} is not supported by the Haas post yet.")
+
+    def flush(self):
+        """Write any rapids held during a canned cycle (G80 comes first)."""
+        held, self.held_rapids = self.held_rapids, []
+        for params in held:
+            self._rapid(params)
+
+    def end_operation(self):
+        """Finish an operation: write held rapids and end any canned cycle.
+
+        FreeCAD ends its drilling paths with G80 anyway; this makes sure
+        the next operation's comment never lands inside a running cycle.
+        """
+        self.flush()
+        self.writer.cancel_cycle()
+
+    def _skip_held_rapids(self, x, y):
+        """Drop held rapids if they only lead to this hole (inches)."""
+        if not self.held_rapids:
+            return
+        # Where the held rapids would end up: the last value of each axis.
+        target = {}
+        for params in self.held_rapids:
+            for axis, value in zip("XYZ", self._xyz(params)):
+                if value is not None:
+                    target[axis] = value
+        lands_at = {"X": x, "Y": y, "Z": self.writer.position["Z"]}
+        if all(lands_at[axis] is not None and
+               format_number(value) == format_number(lands_at[axis])
+               for axis, value in target.items()):
+            self.held_rapids = []  # the cycle makes this move itself
+        else:
+            self.flush()  # they go somewhere else: write them (and G80)
+
+    def _hole_params(self, name, params):
+        """Read X, Y, Z, R (inches) from a cycle command, refusing L repeats."""
+        if params.get("L", 1) != 1:
+            # Haas repeats the hole L times; in G90 that drills the same
+            # spot again. FreeCAD only writes L for repeats, never needed.
+            raise ProgramError(f"{name} with a repeat count L is not supported.")
+        x, y, z = self._xyz(params)
+        if z is None or params.get("R") is None:
+            raise ProgramError(f"{name} needs both a Z (hole bottom) and an R plane.")
+        return x, y, z, mm_to_inch(params["R"])
+
+    def _drill(self, name, params):
+        """G81/G82/G83/G73 from FreeCAD's Drilling operation.
+
+        FreeCAD gives Q (peck) in mm, P (dwell) in seconds and F in mm/s,
+        exactly as for moves, so only the lengths and feed are converted.
+        """
+        x, y, z, r = self._hole_params(name, params)
+        self._skip_held_rapids(x if x is not None else self.writer.position["X"],
+                               y if y is not None else self.writer.position["Y"])
+        self.writer.drill(x, y, z=z, r=r, feed=self._feed(params), cycle=name,
+                          peck=mm_to_inch(params.get("Q")), dwell=params.get("P"))
+
+    def _tap(self, params):
+        """G84 from FreeCAD's Tapping operation.
+
+        WATCH OUT: IN FreeCAD'S G84, F IS THE THREAD PITCH
+            FreeCAD 1.1's tapping generator puts the tap's PITCH (mm per
+            turn) in F and the spindle speed in S, and, unlike every other
+            move, does not replace F with a feed rate. So here F is read as
+            a pitch in mm, and the writer works out the IPM itself from the
+            tool's RPM. A future FreeCAD that put a real feed in F would
+            give an absurd pitch, which the writer's MAX_TAP_PITCH refuses.
+        """
+        x, y, z, r = self._hole_params("G84", params)
+        if params.get("P"):
+            raise ProgramError("G84 with a dwell P is not supported; Haas G84 has no dwell.")
+        if "F" not in params:
+            raise ProgramError("G84 needs the thread pitch, which FreeCAD puts in F.")
+        rpm = params.get("S")
+        if rpm is not None and round(rpm) != round(self.writer.rpm or 0):
+            raise ProgramError(
+                f"G84 asks for S{round(rpm)} but the tool runs at S{round(self.writer.rpm or 0)}; "
+                f"set the tapping speed on the tool controller."
+            )
+        self._skip_held_rapids(x if x is not None else self.writer.position["X"],
+                               y if y is not None else self.writer.position["Y"])
+        self.writer.tap(x, y, z=z, r=r, pitch=mm_to_inch(params["F"]))
+
+    def _comp(self, name, params):
+        """G41/G42 [D#]: cutter comp on, from the next straight XY move."""
+        if any(axis in params for axis in "XYZIJ"):
+            # Keep the rules simple and visible: comp on its own line in
+            # the toolpath, the lead-in move right after it.
+            raise ProgramError(f"Put {name} on its own, before the lead-in move.")
+        d = params.get("D")
+        self.writer.cutter_comp(name, d=None if d is None else d)
 
     def _xyz(self, params):
         """Return (x, y, z) in inches from FreeCAD params; None = not given."""
@@ -307,25 +443,23 @@ class MoveTranslator:
 # A whole job
 # ----------------------------------------------------------------------
 
-def coolant_on(mode, label=""):
+def coolant_mode(mode, label="", machine=VF3):
     """
-    Turn FreeCAD's CoolantMode text into True (flood, M8) or False.
+    Check an operation's coolant setting; return it, or None for no coolant.
 
-    "Mist" (M7) is refused rather than quietly swapped for flood: we have
-    not confirmed our VF-3 has mist, and the operator should decide.
+    Only options fitted on the machine pass (machine.coolant). On the VF-3
+    that is Flood alone until William confirms the others, so "Mist" is
+    refused rather than quietly swapped for flood: the operator decides.
 
     Worked example:
-        >>> coolant_on("Flood"), coolant_on("None")
-        (True, False)
+        >>> coolant_mode("Flood"), coolant_mode("None")
+        ('Flood', None)
     """
-    if mode == "Flood":
-        return True
-    if mode in ("None", "", None):
-        return False
-    raise ProgramError(
-        f"Operation {label!r} asks for {mode!r} coolant; the post knows only "
-        f"Flood (M8) or None."
-    )
+    try:
+        codes = coolant_codes(mode, machine)
+    except ValueError as error:
+        raise ProgramError(f"Operation {label!r}: {error}") from None
+    return None if codes is None else mode
 
 
 def post_job(steps, number, title, machine=VF3):
@@ -364,14 +498,20 @@ def post_job(steps, number, title, machine=VF3):
     writer = ProgramWriter(number, title, machine)
     moves = MoveTranslator(writer)
     pending_tool = None  # ToolChange waiting for its first operation
-    tool_coolant = None  # coolant (True/False) of the tool now loaded
+    pending_offset = None  # WorkOffset waiting for the next operation
+    tool_coolant = None  # coolant mode of the tool now loaded ("Flood", None...)
+    tool_loaded = False
 
     for step in steps:
         if isinstance(step, WorkOffset):
-            if step.code != "G54":
-                raise ProgramError(
-                    f"Work offset {step.code} is not supported yet; set the job to G54."
-                )
+            # Checked now, so a bad offset is reported against its step;
+            # applied at the next operation, after any tool change, so an
+            # offset change and a tool change share one retract.
+            try:
+                work_offset_code(step.code)
+            except ValueError as error:
+                raise ProgramError(str(error)) from None
+            pending_offset = step.code
         elif isinstance(step, ToolChange):
             if step.spindle != "Forward":
                 raise ProgramError(
@@ -382,23 +522,29 @@ def post_job(steps, number, title, machine=VF3):
                 raise ProgramError(f"Tool {step.tool}: spindle speed must be more than 0 RPM.")
             pending_tool = step
         elif isinstance(step, Operation):
-            coolant = coolant_on(step.coolant, step.label)
+            coolant = coolant_mode(step.coolant, step.label, machine)
             if pending_tool is not None:
                 writer.tool_change(pending_tool.tool, rpm=pending_tool.rpm,
                                    description=pending_tool.description,
                                    coolant=coolant)
                 moves.held_z = []  # the spindle is at Z home again
                 tool_coolant = coolant
+                tool_loaded = True
                 pending_tool = None
-            elif tool_coolant is not None and coolant != tool_coolant:
+            elif tool_loaded and coolant != tool_coolant:
                 raise ProgramError(
                     f"Operation {step.label!r} wants coolant {step.coolant!r}, but the "
                     f"other operations on this tool do not. Give every operation on "
                     f"one tool the same coolant setting."
                 )
+            if pending_offset is not None:
+                writer.set_work_offset(pending_offset)
+                moves.held_z = []  # XY is unknown in the new offset
+                pending_offset = None
             writer.comment(step.label)
             for name, params in step.commands:
                 moves.command(name, params)
+            moves.end_operation()
         else:
             raise TypeError(f"Unknown job step: {step!r}")
 
