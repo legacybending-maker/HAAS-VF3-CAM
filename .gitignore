@@ -1,0 +1,10 @@
+# .gitignore - files git should never track.
+# Python writes compiled caches next to the code; they are rebuilt
+# automatically, differ per computer, and would clutter every commit.
+__pycache__/
+*.pyc
+.pytest_cache/
+# Programs you write while experimenting. The approved test program,
+# tests/expected_square_demo.nc, is listed again below so it IS tracked.
+*.nc
+!tests/expected_square_demo.nc
