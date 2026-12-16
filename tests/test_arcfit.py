@@ -337,6 +337,26 @@ def test_cutter_comp_lead_in_is_never_merged_with_the_wall(comp):
     ]
 
 
+def test_a_canned_cycle_moves_the_start_point_and_forgets_z():
+    # After G81 X2 Y2 the tool is over the hole at (2, 2), at R or the
+    # initial height, not at the old XY or at the cycle's Z (the bottom).
+    # Moves after it must not be fitted from the old start point; they
+    # pass through until a move states Z again.
+    commands = [
+        ("G0", {"X": 0.0, "Y": 0.0, "Z": 0.2}),
+        ("G81", {"X": 2.0, "Y": 2.0, "Z": -0.5, "R": 0.1, "F": 3.0}),
+        ("G80", {}),
+        ("G1", {"X": 2.5, "Y": 2.0, "F": 5.0}),
+        ("G1", {"X": 3.0, "Y": 2.0, "F": 5.0}),
+        ("G1", {"X": 3.5, "Y": 2.0, "F": 5.0}),
+    ]
+    assert fit_arcs(commands, TOL, 5.0) == commands
+    # Once Z is stated again, fitting starts from the hole's XY.
+    restated = commands[:3] + [("G1", {"Z": 0.0, "F": 5.0})] + commands[3:]
+    assert fit_arcs(restated, TOL, 5.0)[-1] == ("G1", {"X": 3.5, "Y": 2.0, "F": 5.0})
+    assert len(fit_arcs(restated, TOL, 5.0)) == 5
+
+
 def test_nothing_fits_before_the_position_is_known():
     commands = [("G1", {"X": float(x), "Y": 0.0, "F": 5.0}) for x in range(1, 5)]
     assert fit_arcs(commands, TOL, 5.0) == commands

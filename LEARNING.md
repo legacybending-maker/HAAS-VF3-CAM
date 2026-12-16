@@ -96,6 +96,34 @@ real work.
 4. Write a new test in `tests/test_writer.py` that checks the program
    refuses Z moves spanning more than 25 in.
 
+### Step 3b. Canned cycles, cutter comp and work offsets (still `writer.py`)
+
+**Teaches:** a small "state machine" (the writer remembers whether a cycle
+or comp is on, and what must happen before anything else), tuples as a
+quick way to compare several settings at once (`settings != self.cycle`),
+`@property`. **G-code facts:** what a canned cycle is and why it saves so
+much memory, G98 vs G99, why G80 comes before the next move, why G41/G42
+only turn on along a straight line, how rigid tapping's F = RPM x pitch,
+and why each work offset gets its own retract and its own travel check.
+
+Read the sections "Work offsets", "Cutter compensation" and "Canned
+cycles" in `writer.py`, then run `python examples/drill_tap_demo.py` and
+read its output next to `examples/drill_tap_demo.py`.
+
+**Exercises**
+
+1. In `drill_tap_demo.py` change the tap's RPM from 600 to 450 (both
+   places). Predict the new F word on the G84 line before you run it.
+2. Add a fifth hole at the same X and Y as the first. What does the
+   writer print for it, and why not nothing? (Read `_cycle_hole`.)
+3. Move `PROFILE`'s `("G41", {"D": 4.0})` one line later, after the
+   lead-in. Run the demo: where does `G41 D4` land now, and why would the
+   first wall come out the wrong size? Then put a `("G41", {})` just before
+   the helix's G2 in `examples/freecad_job_demo.py` and read the refusal.
+4. In `haas_post/machine.py`, add `"Through"` to the VF-3's coolant, and
+   in the demo set the profile's coolant to `"Through"`. Which M-codes
+   appear, and where? Put it back (`git checkout .`).
+
 ### Step 4. `haas_post/toolpath.py`
 
 **Teaches:** dataclasses as a "contract" between two parts of a program,
@@ -116,7 +144,12 @@ steps in `examples/freecad_job_demo.py`.
 2. Swap the two lines `("G0", {"Z": CLEAR})` and `("G0", {"X": -7.0, ...})`
    in `FACE`. Does the output change? Why not? (Read `_rapid`.)
 3. Add `("G81", {"Z": -5.0, "R": 2.0})` to an operation and run the demo.
-   Read the message. Find where it comes from.
+   Read the message (no feed yet!), then add `"F": 3.0` and run it again.
+   Where does the G80 come from? Now try `("G85", {...})` and find where
+   its refusal message comes from.
+5. Read `_skip_held_rapids` and the class docstring of `MoveTranslator`.
+   Why does the post throw away FreeCAD's rapid between two holes, and
+   when does it keep it?
 4. Set the helix op's `coolant="None"`. Which two lines disappear?
 
 ### Step 4b. `haas_post/arcfit.py` and `haas_post/program_size.py`
@@ -269,8 +302,8 @@ FreeCAD "workbench manipulator". `install_addon.py` repeats the
 
 ## What comes next
 
-* **Post, next step:** canned drilling cycles (G81/G83), cutter
-  compensation (G41/G42) and RS-232 drip-feed notes.
+* **Post, next step:** RS-232 drip-feed notes, metric (G21) if needed,
+  boring and left-hand tapping if William uses them.
 * **Check against reality:** compare our output with one of William's
   proven Mastercam programs, line by line.
 * **Phase 2, next:** William's own lead defaults, then feature
