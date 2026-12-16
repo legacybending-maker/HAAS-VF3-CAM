@@ -70,6 +70,20 @@ def test_freecad_objects_become_job_steps():
     assert steps[2].commands[1] == ("G0", {"Z": 15.0})
 
 
+def test_second_fixture_posts_with_one_retract_between_parts():
+    # FreeCAD gives each later fixture "G55" plus a G0 Z to clearance. The
+    # rapid is dropped: the writer lifts to G53 Z0. between offsets anyway.
+    first = make_job()
+    job = first[0].InList[0]
+    second_fixture = Obj(Name="Fixture", Label="Fixture", InList=[job],
+                         Path=Obj(Commands=[cmd("G55"), cmd("G0", Z=25.0)]))
+    steps = job_steps(first + [second_fixture, first[2]])
+    assert steps[3] == WorkOffset("G55")
+    assert isinstance(steps[4], Operation) and steps[4].label == "Profile outside"
+    lines = export(first + [second_fixture, first[2]], "-", "").splitlines()
+    assert "G0 G55 X0. Y0." in lines
+
+
 def test_inactive_operations_are_skipped():
     steps = job_steps(make_job(active=False))
     assert not any(isinstance(s, Operation) for s in steps)

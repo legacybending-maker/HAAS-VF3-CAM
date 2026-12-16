@@ -48,17 +48,25 @@ repository folder.
 4. Press **Post Process**. FreeCAD saves the program where the job's
    output file setting says.
 
+It posts FreeCAD's **Drilling** operation (plain, dwell, peck and chip-break
+peck become G81, G82, G83 and G73) and its **Tapping** operation (G84 rigid
+tapping, F worked out from the tool's RPM and pitch), and work offsets
+G54-G59 from the job's setup. Give the tap's tool bit its **Pitch**; FreeCAD
+leaves it at 0 in its stock tap files.
+
 If the post can't write a program safely, it shows a message saying why
-and saves nothing. Things it refuses for now: drilling and tapping cycles
-(G81/G83/G84), cutter comp (G41/G42), work offsets other than G54, mist
-coolant, reverse spindle, 0 RPM or 0 feed, and operations on one tool that
+and saves nothing. Things it refuses for now: left-hand tapping (G74),
+boring with feed out (G85), FreeCAD's extra offsets G59.1 and up, coolant
+options not fitted on the machine (Mist is off until we confirm the VF-3
+has it), reverse spindle, 0 RPM or 0 feed, and operations on one tool that
 disagree about coolant.
 
 ## Check it works without clicking
 
 `freecadcmd examples/freecad_smoke_test.py` (from the repository folder)
 models a block with a hole, makes a job with a Profile and a Helix, posts
-it and prints the program.
+it and prints the program. `freecadcmd examples/freecad_holes_smoke_test.py`
+does the same for peck drilling, spot drilling with a dwell, and tapping.
 
 ## Why an add-on and not a fork
 

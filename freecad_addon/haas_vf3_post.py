@@ -63,7 +63,9 @@ from haas_post.writer import ProgramError
 # FreeCAD shows TOOLTIP when you pick a post processor in the job settings.
 TOOLTIP = """Haas VF-3, classic (pre-NGC) control, inch (G20).
 Arcs as G2/G3, G53 retracts, G43 on the first Z move, travel check.
-Supports G0/G1/G2/G3 (helix too), one G54 offset, flood or no coolant.
+Supports G0/G1/G2/G3 (helix too), drilling G81/G82/G83/G73, rigid
+tapping G84, cutter comp G41/G42 D#, offsets G54-G59 and G154 P1-P99,
+flood coolant (other options once fitted in haas_post/machine.py).
 Refuses anything else with a message instead of guessing."""
 
 # FreeCAD shows this under "Arguments". Set them in the job's
@@ -187,6 +189,7 @@ def job_steps(objectslist):
 
     How each object is recognised (duck typing, see the file header):
         "Fixture" name     -> WorkOffset for each G54..G59 command it holds
+                              (its clearance rapid is dropped, see below)
         has ToolNumber     -> ToolChange (a FreeCAD tool controller)
         anything with Path -> Operation (skipped if not Active)
 
@@ -201,12 +204,15 @@ def job_steps(objectslist):
     for obj in objectslist:
         if getattr(obj, "Name", "") == "Fixture":
             # FreeCAD makes a stand-in object per work offset. Its path is
-            # "G54" (and, for later offsets, a G0 Z to clearance).
+            # "G54" (and, for later offsets, a G0 Z to clearance). We drop
+            # that rapid: the writer lifts to machine Z home (G53 G0 Z0.)
+            # between offsets, which is higher and does not depend on
+            # either part's zero.
             other = []
             for name, params in _commands(obj):
                 if name.upper().startswith("G5"):
                     steps.append(WorkOffset(name.upper()))
-                else:
+                elif name.upper() not in ("G0", "G00"):
                     other.append((name, params))
             if other:
                 steps.append(Operation("", tuple(other)))
