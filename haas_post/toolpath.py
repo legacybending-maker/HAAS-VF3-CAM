@@ -22,6 +22,7 @@ WHERE IT FITS
     FreeCAD CAM job
         -> freecad_addon/haas_vf3_post.py   reads FreeCAD objects (needs FreeCAD)
         -> toolpath.py   <- you are here    plain steps -> ProgramWriter calls
+             (arcfit.py first simplifies each operation's moves)
         -> writer.py                        ProgramWriter -> G-code text
 
     This file deliberately knows nothing about FreeCAD objects. The steps
@@ -49,6 +50,7 @@ NEW CONCEPTS IN THIS FILE
 
 from dataclasses import dataclass
 
+from . import arcfit
 from .formatting import format_number
 from .machine import VF3, coolant_codes, work_offset_code
 from .writer import ProgramError, ProgramWriter
@@ -155,6 +157,30 @@ class Operation:
     label: str
     commands: tuple = ()
     coolant: str = "None"
+
+
+@dataclass(frozen=True)
+class Smoothing:
+    """
+    Set the control's corner smoothing (G187) for the operations after it.
+
+    Fields:
+        level     -- "rough" (P1), "medium" (P2), "finish" (P3), or None
+                     to go back to the machine's default (Setting 191).
+        tolerance -- optional corner tolerance (the E word) in MILLIMETRES,
+                     like every other length FreeCAD hands the post.
+
+    Put it in the step list before the operations it should affect, e.g.
+    Smoothing("rough") before an adaptive clear and Smoothing("finish")
+    before the final profile. See ProgramWriter.smoothing for what G187 does.
+
+    Worked example:
+        >>> Smoothing("finish", 0.0127).level
+        'finish'
+    """
+
+    level: str = None
+    tolerance: float = None
 
 
 # ----------------------------------------------------------------------
@@ -462,7 +488,8 @@ def coolant_mode(mode, label="", machine=VF3):
     return None if codes is None else mode
 
 
-def post_job(steps, number, title, machine=VF3):
+def post_job(steps, number, title, machine=VF3,
+             arc_tolerance=arcfit.DEFAULT_TOLERANCE_IN):
     """
     Build a complete program from a list of job steps.
 
@@ -473,6 +500,9 @@ def post_job(steps, number, title, machine=VF3):
         number  -- program number, 1 to 9999.
         title   -- program name shown on the control.
         machine -- MachineLimits for the travel check; defaults to the VF-3.
+        arc_tolerance -- inches. Runs of short G1 moves that fit an arc or a
+                   line within this distance are written as one G2/G3/G1
+                   (see arcfit.py). Default 0.0005 in. None turns it off.
     Output:
         The program text (see ProgramWriter.finish). Raises ProgramError,
         TravelLimitError or ValueError instead of writing doubtful code.
@@ -542,10 +572,37 @@ def post_job(steps, number, title, machine=VF3):
                 moves.held_z = []  # XY is unknown in the new offset
                 pending_offset = None
             writer.comment(step.label)
-            for name, params in step.commands:
+            for name, params in _fitted(step.commands, arc_tolerance):
                 moves.command(name, params)
             moves.end_operation()
+        elif isinstance(step, Smoothing):
+            writer.smoothing(step.level, mm_to_inch(step.tolerance))
         else:
             raise TypeError(f"Unknown job step: {step!r}")
 
     return writer.finish()
+
+
+def _fitted(commands, arc_tolerance):
+    """
+    Arc-fit one operation's commands, or return them unchanged.
+
+    The tolerance and the radius limit arrive in INCHES but the commands
+    are still in FreeCAD's millimetres, so they are converted here, in this
+    file, the one place the post converts units (invariant 11).
+
+    Worked example: a 3-move straight line, 0.001 mm off, becomes 1 move.
+        >>> line = (("G0", {"X": 0.0, "Y": 0.0, "Z": 0.0}),
+        ...         ("G1", {"X": 10.0, "Y": 0.001, "F": 5.0}),
+        ...         ("G1", {"X": 20.0, "Y": 0.0, "F": 5.0}),
+        ...         ("G1", {"X": 30.0, "Y": 0.0, "F": 5.0}))
+        >>> [name for name, _ in _fitted(line, 0.0005)]
+        ['G0', 'G1']
+        >>> len(_fitted(line, None))
+        4
+    """
+    if arc_tolerance is None:
+        return commands
+    return arcfit.fit_arcs(commands,
+                           tolerance=arc_tolerance * MM_PER_INCH,
+                           max_radius=arcfit.MAX_RADIUS_IN * MM_PER_INCH)

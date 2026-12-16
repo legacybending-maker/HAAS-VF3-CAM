@@ -54,7 +54,10 @@ import argparse
 import shlex
 from pathlib import Path
 
-from haas_post import Operation, ToolChange, TravelLimitError, WorkOffset, post_job
+from haas_post import (Operation, Smoothing, ToolChange, TravelLimitError, WorkOffset,
+                       post_job)
+from haas_post.arcfit import DEFAULT_TOLERANCE_IN
+from haas_post.program_size import compact_program
 from haas_post.writer import ProgramError
 
 # FreeCAD shows TOOLTIP when you pick a post processor in the job settings.
@@ -68,7 +71,11 @@ Refuses anything else with a message instead of guessing."""
 # FreeCAD shows this under "Arguments". Set them in the job's
 # Output > Post Processor Arguments box, e.g.:  --number 1234
 TOOLTIP_ARGS = """--number N   program number O0001..O9999 (default 1000)
---title TEXT  program name on the control (default: the job's name)"""
+--title TEXT  program name on the control (default: the job's name)
+--arc-tolerance IN  fit short G1 runs to arcs within this many inches
+              (default 0.0005; 0 turns arc fitting off)
+--compact     leave out the spaces between words (smaller file)
+--smoothing LEVEL  write G187 rough, medium or finish at the start"""
 
 # FreeCAD 1.1 reads UNITS to label the post as inch ("G20") or metric.
 UNITS = "G20"
@@ -86,7 +93,9 @@ def parse_arguments(argstring):
     Inputs:
         argstring -- text such as '--number 1234 --title "Bracket op1"'.
     Output:
-        An object with .number (int) and .title (str or None).
+        An object with .number (int), .title (str or None),
+        .arc_tolerance (inches, float), .compact (True/False) and
+        .smoothing ("rough", "medium", "finish" or None).
         Raises ValueError for anything it does not understand, so a typo
         is reported instead of being ignored.
 
@@ -96,18 +105,29 @@ def parse_arguments(argstring):
         (1234, 'Bracket op1')
         >>> parse_arguments("").number
         1000
+        >>> parse_arguments("--arc-tolerance 0.001 --compact").compact
+        True
     """
     # exit_on_error=False: argparse normally ends the whole program on a
     # bad argument, which would take FreeCAD down with it.
     parser = argparse.ArgumentParser(prog="haas_vf3", add_help=False, exit_on_error=False)
     parser.add_argument("--number", type=int, default=DEFAULT_PROGRAM_NUMBER)
     parser.add_argument("--title", default=None)
+    parser.add_argument("--arc-tolerance", type=float, default=DEFAULT_TOLERANCE_IN)
+    # action="store_true": the flag takes no value; present means True.
+    parser.add_argument("--compact", action="store_true")
+    # One level for the whole program for now. Per-operation smoothing
+    # (rough for clearing, finish for the last pass) needs a setting on
+    # each operation, which comes with the add-on's operation dialogs.
+    parser.add_argument("--smoothing", choices=["rough", "medium", "finish"], default=None)
     try:
         options, unknown = parser.parse_known_args(shlex.split(argstring or ""))
     except argparse.ArgumentError as error:
         raise ValueError(f"Post processor arguments: {error}") from None
     if unknown:
         raise ValueError(f"Unknown post processor arguments: {' '.join(unknown)}")
+    if options.arc_tolerance < 0:
+        raise ValueError("--arc-tolerance must be 0 (off) or more.")
     return options
 
 
@@ -264,7 +284,13 @@ def export(objectslist, filename, argstring):
     try:
         options = parse_arguments(argstring)
         title = options.title or _job_label(objectslist)
-        program = post_job(job_steps(objectslist), options.number, title)
+        steps = job_steps(objectslist)
+        if options.smoothing:
+            steps = [Smoothing(options.smoothing)] + steps
+        program = post_job(steps, options.number, title,
+                           arc_tolerance=options.arc_tolerance or None)
+        if options.compact:
+            program = compact_program(program)
     except (ProgramError, TravelLimitError, ValueError) as error:
         # These are the post refusing doubtful G-code. Show why, write nothing.
         _report_error(str(error))
