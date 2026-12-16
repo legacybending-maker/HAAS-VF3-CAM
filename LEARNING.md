@@ -237,6 +237,18 @@ and pull request, so a broken post can never sneak into `main`.
   proven Mastercam programs, line by line.
 * **Phase 2:** the FreeCAD add-on (see `freecad_addon/README.md`).
 
+## Where the to-do list lives
+
+Anything a person must do (merge a PR, try a G-code on the VF-3, answer a
+question) is a GitHub issue with the `owner-action` label. Open the
+repository's **Issues** tab and filter by `label:for-jeff` or
+`label:for-william` to see what's waiting on you. Closing an issue with
+the answer written on it is how the code finds out what the machine does.
+
+**Exercise:** pick a `machine-check` issue, find the line of `haas_post/`
+it's about (search for the G-code, e.g. `G154`), and read the comment that
+explains why the post writes it that way.
+
 ## How to read the history
 
 Commit messages in this repository explain *why* each change was made.

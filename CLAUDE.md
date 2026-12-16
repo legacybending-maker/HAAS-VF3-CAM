@@ -11,5 +11,10 @@ Short version:
 - Every file has a teaching header, why-comments, and docstrings with units
   and a `>>>` example. Jeff is learning to program from this code.
 - Run `python -m pytest` before every commit. Work on a branch and open a PR.
+- Every owner action (something Jeff or William must do: a merge, a check on
+  the machine, an answer, a file) gets a GitHub issue, labelled
+  `owner-action` + `for-jeff`/`for-william`, assigned to Jeff. Search the
+  open issues first so you don't duplicate one. Details: ARCHITECTURE.md
+  section 6.
 - If your change alters the structure or a rule, update ARCHITECTURE.md in the
   same PR, and add the new piece to LEARNING.md.
