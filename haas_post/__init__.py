@@ -12,7 +12,8 @@ WHERE IT FITS
 
 READ BEFORE THIS
     README.md, then LEARNING.md. Inside the package, read the files in
-    this order: formatting.py, machine.py, writer.py, toolpath.py.
+    this order: formatting.py, machine.py, writer.py, toolpath.py,
+    arcfit.py, program_size.py.
 
 NEW CONCEPT: a package
     A folder with an __init__.py file is a Python package. That lets other
@@ -23,4 +24,4 @@ NEW CONCEPT: a package
 
 from .machine import VF3, MachineLimits, TravelLimitError
 from .writer import ProgramError, ProgramWriter
-from .toolpath import Operation, ToolChange, WorkOffset, post_job
+from .toolpath import Operation, Smoothing, ToolChange, WorkOffset, post_job

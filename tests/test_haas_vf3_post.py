@@ -124,3 +124,33 @@ def test_installed_loader_gives_freecad_a_working_post(tmp_path):
         for name in [k for k in sys.modules if k.split(".")[0] in ours]:
             del sys.modules[name]
         sys.modules.update(saved)
+
+
+def test_compact_argument_removes_spaces():
+    program = export(make_job(), "-", "--compact")
+    assert "G1Z-.1F30." in program.splitlines()
+    assert "(PROFILE OUTSIDE)" in program  # spaces inside comments stay
+
+
+def test_arc_tolerance_zero_turns_arc_fitting_off():
+    # A run of 4 collinear moves: merged into one by default, kept at 0.
+    job = make_job()
+    job[2].Path.Commands[4:5] = [cmd("G1", X=x, F=12.7) for x in (12.7, 25.4, 38.1, 50.8)]
+    assert export(job, "-", "").count("\nX") == 1  # just "X2."
+    assert export(job, "-", "--arc-tolerance 0").count("\nX") == 4
+
+
+def test_negative_arc_tolerance_is_refused(capsys):
+    assert export(make_job(), "-", "--arc-tolerance -1") is None
+    assert "arc-tolerance" in capsys.readouterr().out
+
+
+def test_smoothing_argument_writes_g187_and_resets_it():
+    lines = export(make_job(), "-", "--smoothing finish").splitlines()
+    assert lines[3] == "G187 P3"  # right after the safe-start line
+    assert lines[-4] == "G187"  # reset before G53 G0 Y0. and M30
+
+
+def test_unknown_smoothing_level_is_refused(capsys):
+    assert export(make_job(), "-", "--smoothing fastest") is None
+    assert "smoothing" in capsys.readouterr().out
