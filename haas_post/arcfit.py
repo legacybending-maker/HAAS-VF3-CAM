@@ -466,5 +466,17 @@ def fit_arcs(commands, tolerance, max_radius):
                     position[axis] = params[axis]
             if code not in ("G0", "G00"):
                 feed = move_feed
+        elif any(axis in params for axis in ("X", "Y", "Z")):
+            # Any other command with axis words is a canned cycle (G81,
+            # G83, G84 ...): the tool drills at X/Y, so X and Y are now
+            # those. Its Z word is the hole BOTTOM, but the tool ends the
+            # cycle at R (G99) or at the initial height (G98), which this
+            # function cannot know for sure. So Z becomes unknown, and no
+            # run starts until a move states Z again. Why not just guess?
+            # A wrong start point turns into a wrong arc centre (I/J).
+            for axis in ("X", "Y"):
+                if axis in params:
+                    position[axis] = params[axis]
+            position["Z"] = None
     flush()
     return result
