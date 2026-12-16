@@ -7,9 +7,10 @@ to add to it. Written for William, Jeff and any AI agent helping build it.
 responsibility, or adds or relaxes a rule must update this file in the same
 pull request. If the code and this file disagree, treat it as a bug.
 
-Last structural update: Dec 2026 (drilling, tapping, cutter comp, work
-offsets and coolant options in the post, PR 4, merged with arc fitting,
-program size and G187 smoothing from PR 3).
+Last structural update: Dec 2026 (first Mastercam-style add-on features:
+machining lines, lead presets, CAM toolbar buttons, PR 5; drilling,
+tapping, cutter comp, work offsets and coolant options in the post, PR 4;
+arc fitting, program size and G187 smoothing, PR 3).
 
 ## 1. What we are building
 
@@ -20,7 +21,7 @@ control**, on top of **FreeCAD 1.1's CAM workbench**. Two parts:
 | --- | --- | --- |
 | Post processor: moves in, classic-Haas G-code out | `haas_post/` | 2.5D: moves, drilling, tapping, comp, offsets |
 | FreeCAD bridge: the `haas_vf3` post FreeCAD runs | `freecad_addon/haas_vf3_post.py` | Moves, Drilling and Tapping ops, fixtures |
-| FreeCAD add-on: William's Mastercam-style features | `freecad_addon/` | Planned (phase 2) |
+| FreeCAD add-on: William's Mastercam-style features | `freecad_addon/` | Started: machining lines, lead presets, toolbar buttons. Feature recognition designed (`docs/feature_recognition.md`) |
 
 We extend FreeCAD rather than fork it or start from scratch. FreeCAD supplies
 the solid kernel, toolpath math and simulation. We supply the post and the
@@ -75,11 +76,28 @@ freecad_addon/             Only folder allowed to import FreeCAD.
                              job steps -> post_job(). Imports FreeCAD only
                              inside _report_error(), so it tests without it.
     install_post.py          Writes a loader into FreeCAD's macro folder.
+    lead_presets.py          William's lead-in/out presets (percent of tool,
+                             line + arc, overlap, enter on midpoint) ->
+                             settings for FreeCAD's own Lead In/Out dressup.
+                             apply_preset() is the FreeCAD side.
+    machining_lines.py       One-click machining-line sketch, kept in a
+                             "<job> machining lines" group linked to the job.
+    commands.py              The buttons (FreeCAD commands) and where they go
+                             on the CAM workbench's toolbars.
+    install_addon.py         Writes Mod/HaasVF3/InitGui.py (loads commands.py
+                             at FreeCAD start-up) and runs install_post.
+examples/freecad_addon_smoke_test.py  Run with freecadcmd: leads + machining
+                           line + post on a real FreeCAD job.
+docs/feature_recognition.md  Design for finding holes/pockets/slots/bosses
+                           and applying William's templates (not built yet).
 .github/workflows/         CI: runs pytest on every push and pull request.
 LEARNING.md                Reading order and exercises (teaching guide).
 ARCHITECTURE.md            This file.
 CLAUDE.md, AGENTS.md       Short entry points for AI agents; point here.
 ```
+
+Inside `freecad_addon`, `commands.py` (buttons) uses `lead_presets.py` and
+`machining_lines.py`; those never import `commands.py`.
 
 Dependencies only point **down**: `freecad_addon -> haas_post.toolpath ->
 haas_post.writer -> haas_post.formatting / haas_post.machine`, and
@@ -214,6 +232,30 @@ The post refuses to write a program it doubts. Inside FreeCAD,
 `haas_vf3_post.export` catches those three, shows the reason in a dialog and
 the Report view, and returns `None` so FreeCAD writes no file.
 
+### Rules for the add-on (`freecad_addon/`)
+
+15. **Build on FreeCAD's own features, don't replace them.** An add-on
+    feature sets up FreeCAD's existing operations and dressups (Lead
+    In/Out, Engrave, Profile...) rather than drawing toolpaths itself, so
+    FreeCAD's simulator and fixes keep applying. We write geometry only
+    where FreeCAD has nothing.
+16. **Keep the logic testable without FreeCAD.** Each add-on file keeps its
+    rules in plain functions (tested by pytest) and imports FreeCAD only
+    inside the few functions that create FreeCAD objects. Those are
+    checked by `examples/freecad_addon_smoke_test.py` in real FreeCAD.
+17. **Refuse what FreeCAD can't draw.** A preset FreeCAD's dressup would
+    quietly change (e.g. an arc sweep over 180 degrees, or a perpendicular
+    line before an arc) raises `ValueError` with the reason; the button
+    shows it in a dialog and undoes the click.
+18. **A wrapped operation leaves the job's Operations list.** When a
+    dressup wraps an operation, `job.Proxy.addOperation(dressup, op,
+    removeBefore=True)`; otherwise the bare operation is posted (cut) a
+    second time. The smoke test checks this.
+19. **Never change the part model or the job's Model folder.** Machining
+    lines live in their own group; FreeCAD sizes the stock from Model.
+20. **One click = one undo step.** Buttons run inside a document
+    transaction (`commands._Undoable`).
+
 ## 5. Conventions
 
 Code here is also a programming course for Jeff (see the project brief and
@@ -241,6 +283,9 @@ LEARNING.md). Every change follows these:
    a method on `ProgramWriter` in `writer.py`. A new FreeCAD command or job
    setting the post should accept -> `toolpath.py` (and remove it from the
    refusals). Anything that reads FreeCAD objects -> `freecad_addon/`.
+   A new add-on button: its rules in a plain-Python file in
+   `freecad_addon/`, its button in `commands.py` (plus `TOOLBAR_FOR`),
+   and a check in `examples/freecad_addon_smoke_test.py`.
 3. **Check against real code first.** For new G-code, find how William's
    proven programs or the Haas manual do it; cite it in a comment.
 4. **Write the test first** in `tests/`: the exact lines you expect, plus a
@@ -288,6 +333,23 @@ Rules that keep this open:
   command (and `D`) before the lead-in line and `G40` before the lead-out.
   FreeCAD's own Profile op never emits G41/G42, so this is the only way in.
 
+What exists so far (Dec 2026), as buttons added to the CAM workbench's own
+toolbars by a FreeCAD "workbench manipulator" (FreeCAD 1.1 can only add
+buttons to toolbars that already exist, so there is no separate toolbar):
+
+| Button | Toolbar | Mastercam workflow it mirrors |
+| --- | --- | --- |
+| Machining line | Project Setup | Draw wireframe on its own level |
+| Cut along line | New Operations | Contour a chain with compensation off |
+| Leads: Finish wall / Rough | Path Modification | Entry/Exit page, saved defaults |
+
+The lead presets are plain data in `lead_presets.PRESETS`; a new preset
+there becomes a new button with no other change. Their numbers are
+placeholders until William sends his Mastercam defaults.
+
+Next for the front end: feature recognition (`docs/feature_recognition.md`),
+then an operations-manager style panel.
+
 ## 8. Roadmap and open questions
 
 Next, in order:
@@ -300,7 +362,9 @@ Next, in order:
   for the whole program.
 - Exact arc bounds in the travel check would let `arcfit.MAX_RADIUS_IN`
   go up. RS-232 drip-feed notes once we know how programs reach the control.
-- Phase 2 add-on: machining-line sketches, lead-in/out, feature recognition.
+- Phase 2 add-on: William's real lead defaults into `PRESETS`; feature
+  recognition, holes first (`docs/feature_recognition.md`); the post
+  accepts drilling and tapping cycles since PR 4.
 
 Open questions that may change the design:
 - How programs reach the control (USB, RS-232, floppy) and free memory.
@@ -313,3 +377,4 @@ Open questions that may change the design:
   only G110-G129), G82 `P.3` dwells 0.3 seconds, the rigid tapping option is
   on, and which coolant options are fitted (shower M7, TSC M88, air M83).
 - Share of jobs needing true 3D surfacing (build vs. rent Fusion for 3D).
+- William's everyday Mastercam features, which set the add-on's order.

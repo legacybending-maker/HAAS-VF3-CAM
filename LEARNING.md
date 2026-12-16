@@ -8,8 +8,8 @@ Each phase of the build adds a layer:
 
 | Phase | What we build | What it teaches |
 | --- | --- | --- |
-| 1. Post (now) | `haas_post/`: turns moves into classic-Haas G-code | Python basics, G-code, testing |
-| 2. Add-on | `freecad_addon/`: William's Mastercam-style features | Classes, FreeCAD's API, 3D geometry |
+| 1. Post | `haas_post/`: turns moves into classic-Haas G-code | Python basics, G-code, testing |
+| 2. Add-on (started) | `freecad_addon/`: William's Mastercam-style features | Classes, FreeCAD's API, 2D geometry |
 | 3. Verification | More tests, comparisons with proven programs | Testing strategy |
 
 ## Before you start
@@ -229,13 +229,85 @@ the code really does.
 **Teaches:** continuous integration. GitHub runs the tests on every push
 and pull request, so a broken post can never sneak into `main`.
 
+## Phase 2: the add-on
+
+The add-on's files keep their rules in plain Python and touch FreeCAD only
+in a few functions, so you can read and test most of them like the post.
+To see them work, you need FreeCAD 1.1: run `freecad_addon/install_addon.py`
+once (see `freecad_addon/README.md`) and restart FreeCAD.
+
+### Step 8. `freecad_addon/lead_presets.py`
+
+**Teaches:** a dataclass inside a dataclass, `None` as "use the default",
+translating between two vocabularies in one function, `math.hypot` and
+direction vectors (cross and dot products). **Machining facts:** why a
+finish pass arcs onto the wall, what an exit overlap is for, why the lead
+goes in the middle of a straight side and not in a corner.
+
+Read `LeadMove` and `LeadPreset`, then `dressup_settings` and
+`_move_settings`. Then `longest_line_midpoint` and `_same_direction`.
+Save `apply_preset` (the FreeCAD side) for last.
+
+**Exercises**
+
+1. In Python: `from freecad_addon.lead_presets import *`, then
+   `dressup_settings(PRESETS["Finish wall"], 25.4)`. Predict `RadiusIn`
+   for a 1 in tool before you press Enter.
+2. Make a preset with `arc_sweep_deg=200.0` and pass it to
+   `dressup_settings`. Read the message, then find the line that wrote it.
+3. In `_same_direction`, print `cross` and `dot` for `(1, 0)` and `(0, 1)`,
+   then `(1, 0)` and `(-1, 0)`. Which one tells "parallel", which one
+   "same way"?
+4. In FreeCAD: put "Leads: Finish wall" on a Profile, post it, and find
+   the `G3` that rolls onto the wall and the short `G1` overlap before the
+   exit arc. Then change the tool's diameter and watch the leads resize.
+
+### Step 9. `freecad_addon/machining_lines.py`
+
+**Teaches:** FreeCAD documents, objects, labels vs. names, Placement,
+adding a property to an existing object, `re.fullmatch`. **CAM fact:** why
+helper geometry stays out of the part model and out of the job's Model
+folder (the stock is sized from Model).
+
+**Exercises**
+
+1. `next_line_label(["Machining line 9", "Machining line 10"])`: predict,
+   then run. Why would sorting the labels as text give the wrong answer?
+2. In FreeCAD, make a machining line, draw a line across the part, use
+   "Cut along line", and look at the Engrave's Start Depth. Where did it
+   come from?
+
+### Step 10. `freecad_addon/commands.py` and `install_addon.py`
+
+**Teaches:** FreeCAD's command pattern (three methods), one class with
+many instances (one per preset), undo transactions, try/except, and a
+FreeCAD "workbench manipulator". `install_addon.py` repeats the
+"code that writes code" idea from `install_post.py`.
+
+**Exercises**
+
+1. Add a third preset to `PRESETS` in `lead_presets.py` (say "Light
+   finish": arc 30 %, no line). Run `python -m pytest`: which test fails,
+   and why is that a good thing? Restart FreeCAD and find your new button.
+2. Follow `job_of()` by hand for a sketch in a machining-lines group:
+   which objects does it visit, in what order?
+3. Read `docs/feature_recognition.md` and write down one feature William
+   machines often that the table in section 4 does not cover.
+
+### Step 11. `examples/freecad_addon_smoke_test.py`
+
+**Teaches:** checking a program inside the real application with
+`assert`. It also explains a real trap: FreeCAD's CAM package is called
+`Path`, the same as `pathlib.Path`.
+
 ## What comes next
 
 * **Post, next step:** RS-232 drip-feed notes, metric (G21) if needed,
   boring and left-hand tapping if William uses them.
 * **Check against reality:** compare our output with one of William's
   proven Mastercam programs, line by line.
-* **Phase 2:** the FreeCAD add-on (see `freecad_addon/README.md`).
+* **Phase 2, next:** William's own lead defaults, then feature
+  recognition, holes first (`docs/feature_recognition.md`).
 
 ## How to read the history
 
