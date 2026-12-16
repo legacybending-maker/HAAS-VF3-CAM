@@ -8,7 +8,8 @@ responsibility, or adds or relaxes a rule must update this file in the same
 pull request. If the code and this file disagree, treat it as a bug.
 
 Last structural update: Dec 2026 (first Mastercam-style add-on features:
-machining lines, lead presets, CAM toolbar buttons).
+machining lines, lead presets, CAM toolbar buttons; merged with arc
+fitting, program size and G187 smoothing from PR 3).
 
 ## 1. What we are building
 
@@ -31,18 +32,28 @@ so FreeCAD updates don't break it.
 ```
 haas_post/                 Post processor. Plain Python, never imports FreeCAD.
     __init__.py              Public names: ProgramWriter, VF3, MachineLimits,
-                             ProgramError, TravelLimitError
+                             ProgramError, TravelLimitError, job steps, post_job
     formatting.py            Lowest layer. Numbers/comments -> G-code words.
                              Depends on nothing.
     machine.py               MachineLimits, VF3, check_travel(), TravelLimitError.
                              Depends on nothing.
-    writer.py                ProgramWriter: tracks modal state, writes blocks,
-                             runs safety checks. Depends on formatting + machine.
-    toolpath.py              Job steps (ToolChange, WorkOffset, Operation) and
-                             post_job(): FreeCAD-style commands in mm and mm/s
-                             -> ProgramWriter calls in inches. Depends on writer.
+    writer.py                ProgramWriter: tracks modal state, writes blocks
+                             (incl. G187 smoothing), runs safety checks.
+                             Depends on formatting + machine.
+    toolpath.py              Job steps (ToolChange, WorkOffset, Operation,
+                             Smoothing) and post_job(): FreeCAD-style commands
+                             in mm and mm/s -> ProgramWriter calls in inches.
+                             Depends on writer and arcfit.
+    arcfit.py                fit_arcs(): runs of short flat G1 moves -> one
+                             G2/G3 or G1 within a tolerance. Pure geometry on
+                             (name, params) commands, any unit. Depends on nothing.
+    program_size.py          size_report() (lines, bytes, RS-232 bytes) and
+                             compact_program() (drop spaces outside comments).
+                             Works on finished text. Depends on nothing.
 examples/square_demo.py    A complete program; also the golden-file source.
 examples/freecad_job_demo.py  A FreeCAD-style job (mm), posted; golden source.
+examples/arcfit_demo.py    Adaptive-style path posted at several arc
+                           tolerances; prints a program-size table.
 examples/freecad_smoke_test.py  Run with freecadcmd: real FreeCAD job -> post.
                            Manual check after changing freecad_addon/ or FreeCAD.
 tests/                     pytest suite. Also runs the >>> examples in
@@ -78,7 +89,9 @@ Inside `freecad_addon`, `commands.py` (buttons) uses `lead_presets.py` and
 `machining_lines.py`; those never import `commands.py`.
 
 Dependencies only point **down**: `freecad_addon -> haas_post.toolpath ->
-haas_post.writer -> haas_post.formatting / haas_post.machine`. Nothing in `haas_post` may import
+haas_post.writer -> haas_post.formatting / haas_post.machine`, and
+`haas_post.toolpath -> haas_post.arcfit`. `program_size` is a leaf the
+FreeCAD bridge calls on finished text. Nothing in `haas_post` may import
 from `freecad_addon` or from FreeCAD.
 
 ## 3. Data flow
@@ -90,21 +103,26 @@ FreeCAD CAM job (part, stock, tools, operations)
         v
 job_steps(): FreeCAD objects -> plain steps, still in mm and mm/s
     WorkOffset("G54") / ToolChange(tool, rpm, ...) / Operation(label, commands, coolant)
+    (+ Smoothing(level) first, if the job asks for --smoothing)
         |
         v
-toolpath.post_job(): mm -> in, mm/s -> IPM, XY before Z after a tool change,
+toolpath.post_job(): per operation, arcfit.fit_arcs() first (still in mm,
+                     tolerance converted from inches here), then
+                     mm -> in, mm/s -> IPM, XY before Z after a tool change,
                      refuses commands it cannot write safely
         |
         v
 ProgramWriter calls, in machine order:
     tool_change(tool, rpm, description, coolant)
     comment(operation label)
+    smoothing(level, tolerance)    (G187, from a Smoothing step)
     rapid(x, y, z) / feed_to(x, y, z, feed) / arc(x, y, i, j, clockwise, feed, z)
         |  each call: safety checks -> drop unchanged words -> append one line
         v
-finish():  check_travel(extents) -> end-of-program lines -> one string
+finish():  check_travel(extents) -> end-of-program lines (bare G187 if
+           smoothing was set) -> one string
         |
-        v
+        v  (compact_program() if the job asks for --compact)
 O####.nc file  ->  control (USB / RS-232 drip-feed; method still to confirm)
 ```
 
@@ -132,7 +150,16 @@ reason in the commit message and here.
 5. **No cutting before tool length comp.** After `T# M6`, only rapids are
    allowed until a Z move has written `G43 H#`.
 6. **Arcs, not short lines,** for curves. Arc radius must close within
-   `ARC_RADIUS_TOLERANCE` (0.0005 in).
+   `ARC_RADIUS_TOLERANCE` (0.0005 in). Arc fitting is on by default
+   (`arcfit.DEFAULT_TOLERANCE_IN`, 0.0005 in) and keeps **every point and
+   every chord middle** of FreeCAD's path within that tolerance. It only
+   touches runs of G1 moves that stay at one Z and one feed; ramps,
+   rapids, existing arcs, feed changes, the first XY move after
+   G40/G41/G42 (the comp lead-in/lead-out) and anything unknown pass
+   through untouched. Fitted arcs: at most half a circle, radius at most
+   `arcfit.MAX_RADIUS_IN` (5 in, so the full-circle travel check in rule 8
+   can't refuse a good program). `tests/test_arcfit.py` reads the posted
+   G-code back and measures the error.
 7. **Modal output.** A word is written only when its value changes; a move
    that changes nothing writes no line.
 8. **Travel check** in `finish()`: span per axis must fit 40 x 20 x 25 in.
@@ -153,6 +180,10 @@ reason in the commit message and here.
     M-codes inside operations, work offsets other than G54, mist coolant,
     reverse spindle, zero RPM or feed, and operations on one tool that
     disagree about coolant.
+15. **Smoothing never leaks.** A program that writes `G187 P#` writes a
+    bare `G187` before `M30`, so the next program starts from the
+    machine's default (Setting 191). G187 corner tolerance (E) must be
+    more than 0 and at most 0.05 in.
 
 Errors are raised, never silently fixed: `ProgramError` for unsafe call
 order, `TravelLimitError` for too-large programs, `ValueError` for bad input.
@@ -279,13 +310,22 @@ Next, in order:
 - Try the `haas_vf3` post inside FreeCAD 1.1 on a real job, and compare its
   output with one of William's proven Mastercam programs.
 - Canned drilling cycles (G81/G83), cutter compensation (G41/G42 with D#),
-  G187 smoothing, metric (G21) if needed, more work offsets (G55+).
+  metric (G21) if needed, more work offsets (G55+).
+- Per-operation G187 level (rough for clearing, finish for the last pass)
+  from the add-on's operation dialogs; today `--smoothing` sets one level
+  for the whole program.
+- Exact arc bounds in the travel check would let `arcfit.MAX_RADIUS_IN`
+  go up. RS-232 drip-feed notes once we know how programs reach the control.
 - Phase 2 add-on: William's real lead defaults into `PRESETS`; feature
   recognition, holes first (`docs/feature_recognition.md`), after the
   post accepts drilling cycles.
 
 Open questions that may change the design:
 - How programs reach the control (USB, RS-232, floppy) and free memory.
+- William to confirm on our VF-3: G187 P#/E is accepted (later classic
+  software has it), and a `--compact` program (no spaces) runs.
+- Is FreeCAD's Adaptive path fine enough for 0.0005 in fitting? If its
+  chords sag more than that, nothing fits; try `--arc-tolerance 0.001`.
 - Confirm `G53 G0 Y0.` presents the table at the front on our VF-3.
 - Share of jobs needing true 3D surfacing (build vs. rent Fusion for 3D).
 - William's everyday Mastercam features, which set the add-on's order.

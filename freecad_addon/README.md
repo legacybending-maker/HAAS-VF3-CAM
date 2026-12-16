@@ -76,6 +76,12 @@ repository folder.
 2. In **Arguments**, give the program a number: `--number 1234`.
    Optional: `--title "Bracket op1"` (default: the job's name). Without
    `--number` the program is O1000.
+   For smaller programs (see `haas_post/arcfit.py`):
+   - `--arc-tolerance 0.0005` (the default) fits runs of short straight
+     moves to arcs within that many inches; `--arc-tolerance 0` turns it off.
+   - `--compact` leaves out the spaces between words.
+   - `--smoothing rough|medium|finish` writes `G187 P1/P2/P3` at the start
+     and resets it at the end. Confirm G187 on the machine first.
 3. Set each **tool controller's** spindle speed and feeds, and each
    operation's **coolant** (Flood or None).
 4. Press **Post Process**. FreeCAD saves the program where the job's
