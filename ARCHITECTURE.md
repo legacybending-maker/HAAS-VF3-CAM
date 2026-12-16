@@ -300,6 +300,31 @@ LEARNING.md). Every change follows these:
 7. **Update docs**: this file (module map, invariants, roadmap) and
    LEARNING.md (where it fits in the reading order, an exercise).
 8. **Open a PR** with a G-code sample and what William should check.
+9. **File an issue for every owner action** (see below). Do this in the
+   same session that finds the action, not later.
+
+### Owner actions become GitHub issues
+
+An *owner action* is anything a person has to do that an agent can't:
+merge a PR, run a check on the VF-3, answer a question, send a file or a
+number. Jeff's standing rule (Dec 2026): **every owner action gets a GitHub
+issue** in this repository, so nothing lives only in a PR description or a
+chat.
+
+- **Check first.** List the open issues with the `owner-action` label and
+  don't open a duplicate; add a comment to the existing one instead.
+- **Labels:** always `owner-action`, plus `for-jeff` and/or `for-william`
+  for who acts, and `machine-check` if it needs the machine or its control.
+- **Assignee:** Jeff (`legacybending-maker`), who passes William's issues
+  on to him.
+- **Body:** where it came from (PR or doc), what to do, why it matters, and
+  a "Done when" line. One check per issue, so each can be closed alone.
+- **Link both ways.** A PR's "What William should check" list names the
+  issue numbers. When the answer comes in, the PR that uses it says
+  `Closes #N`; an answer that needs no code is written on the issue and the
+  issue is closed.
+- The open questions in section 8 below each have an issue; keep the two in
+  step.
 
 ## 7. Where the Mastercam-style front end fits
 
@@ -366,7 +391,8 @@ Next, in order:
   recognition, holes first (`docs/feature_recognition.md`); the post
   accepts drilling and tapping cycles since PR 4.
 
-Open questions that may change the design:
+Open questions that may change the design (each one is tracked as an
+`owner-action` issue on GitHub; close the issue when it's answered):
 - How programs reach the control (USB, RS-232, floppy) and free memory.
 - William to confirm on our VF-3: G187 P#/E is accepted (later classic
   software has it), and a `--compact` program (no spaces) runs.
